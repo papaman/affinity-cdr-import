@@ -191,10 +191,11 @@ func simplify(f *scene.Fill) *scene.Fill {
 	for _, s := range f.Stops {
 		same = same && s.Color == last.Color && s.Opacity == last.Opacity
 	}
-	if (same || math.Hypot(f.P1.X-f.P0.X, f.P1.Y-f.P0.Y) < 1e-6) && last.Opacity == 1 {
+	point := math.Hypot(f.P1.X-f.P0.X, f.P1.Y-f.P0.Y) < 1e-6
+	if (same || point) && last.Opacity == 1 {
 		return &scene.Fill{Color: last.Color}
 	}
-	if len(f.Stops) == 1 {
+	if len(f.Stops) == 1 || point {
 		g := *f
 		g.Stops = []scene.Stop{last, last}
 		g.Stops[0].Offset, g.Stops[1].Offset = 0, 1
@@ -217,91 +218,104 @@ func opacities(f *scene.Fill) (o float64, varies bool) {
 	return o, false
 }
 
+// flat returns a solid fill when all stops have the same colour and differ in opacity at most.
+func flat(f *scene.Fill) *scene.Fill {
+	if f == nil || f.Kind == scene.Solid || f.Kind == scene.Bitmap {
+		return f
+	}
+	for _, s := range f.Stops {
+		if s.Color != f.Stops[0].Color {
+			return f
+		}
+	}
+	return &scene.Fill{Color: f.Stops[0].Color}
+}
+
 func (c *content) path(p *scene.Path) {
-	fill, stroke := simplify(p.Fill), p.Stroke
+	fade, stroke := simplify(p.Fill), p.Stroke
+	fo, varies := opacities(fade)
+	fill := flat(fade) // fade keeps the opacities
 	key := alpha(p.Opacity, p.Blend)
+	seeThrough := key != gsKey{}
 	key.opF, key.opS = p.OverprintFill, p.OverprintLine
-	fo, varies := opacities(fill)
+	// Fills that are painted as several objects.
 	special := fill != nil && fill.Kind > scene.Radial || fill != nil && fill.Kind != scene.Solid && Gradients == GradientClip
-	behind := p.StrokeBehind && fill != nil && stroke != nil && stroke.Width > StrokeBehindMax
+	both := fill != nil && stroke != nil
+	behind := p.StrokeBehind && both && stroke.Width > StrokeBehindMax
 	arrows := stroke != nil && len(stroke.Arrows) > 0
-	split := fill != nil && stroke != nil && (behind || varies || fo != 1)
-	if !special && !split && !arrows && !varies {
+	split := both && (behind || varies || fo != 1)
+	if !special && !split && !arrows && !varies && !(both && seeThrough && UnitForm) {
 		if fo != 1 {
-			k := alpha(clamp(p.Opacity)*fo, p.Blend)
-			key.opacity = k.opacity
+			key.opacity = alpha((1-key.opacity)*fo, "").opacity
 		}
 		c.gs(key)
 		c.simple(&p.Data, fill, stroke)
 		return
 	}
-	parts := func(c *content, base gsKey) {
-		line := func() {
-			if stroke == nil {
-				return
-			}
-			c.gs(base)
-			c.simple(&p.Data, nil, stroke)
-			for i := range stroke.Arrows {
-				c.simple(&stroke.Arrows[i], &scene.Fill{Color: stroke.Color}, nil)
-			}
+	heads := func(c *content) {
+		if len(stroke.Arrows) > 0 { // filled, but part of the outline
+			c.gs(gsKey{opF: p.OverprintLine, opS: p.OverprintLine})
 		}
-		if behind {
-			line()
-		}
-		k := base
-		if fo != 1 {
-			k.opacity = alpha((1-base.opacity)*fo, "").opacity
-		}
-		switch {
-		case fill == nil:
-		case varies:
-			c.push()
-			// The mask takes the place of the object's own opacity in one graphics state.
-			k.smask = ref(c.w.form("/S/Transparency/CS/DeviceGray", func(m *content) { m.maskFill(fill) }))
-			c.gs(k)
-			c.fill(&p.Data, fill)
-			c.pop()
-		case arrows && !behind && !special && !split:
-			c.gs(base)
-			c.simple(&p.Data, fill, stroke)
-			for i := range stroke.Arrows {
-				c.simple(&stroke.Arrows[i], &scene.Fill{Color: stroke.Color}, nil)
-			}
-			return
-		default:
-			c.gs(k)
-			c.fill(&p.Data, fill)
-		}
-		if !behind {
-			line()
+		for i := range stroke.Arrows {
+			c.simple(&stroke.Arrows[i], &scene.Fill{Color: stroke.Color}, nil)
 		}
 	}
-	if stroke == nil && fill.Kind <= scene.Radial {
-		parts(c, key)
+	inside := func(c *content, k gsKey) {
+		k.opacity = alpha((1-k.opacity)*fo, "").opacity
+		if varies {
+			b := area(&p.Data)
+			b = scene.Rect{X0: b.X0 - 1, Y0: b.Y0 - 1, X1: b.X1 + 1, Y1: b.Y1 + 1}
+			c.push()
+			defer c.pop()
+			// The mask takes the place of the object's own opacity in one graphics state.
+			k.smask = ref(c.w.form("/S/Transparency/CS/DeviceGray", b, func(m *content) { m.maskFill(fade, b) }))
+		}
+		// The parts of a special fill overlap: they get opacity and blend mode together.
+		if special && (stroke == nil || varies || fo != 1) {
+			over := gsKey{opF: k.opF, opS: k.opS}
+			k.opF, k.opS = false, false
+			c.group(k, func(g *content) { g.gs(over); g.fill(&p.Data, fill) })
+			return
+		}
+		c.gs(k)
+		c.fill(&p.Data, fill)
+	}
+	if stroke == nil {
+		inside(c, key)
 		return
 	}
 	// More than one object: keep them together in a group that carries opacity and blend mode.
 	base := gsKey{opF: key.opF, opS: key.opS}
 	key.opF, key.opS = false, false
-	c.group(key, func(g *content) { parts(g, base) })
+	c.group(key, func(g *content) {
+		switch {
+		case fill == nil || !special && !split:
+			g.gs(base)
+			g.simple(&p.Data, fill, stroke)
+			heads(g)
+		case behind:
+			g.gs(base)
+			g.simple(&p.Data, nil, stroke)
+			heads(g)
+			inside(g, base)
+		default:
+			inside(g, base)
+			g.gs(base)
+			g.simple(&p.Data, nil, stroke)
+			heads(g)
+		}
+	})
 }
 
-// maskFill paints the opacity of a gradient as gray over the whole Form.
-func (c *content) maskFill(f *scene.Fill) {
-	switch f.Kind {
-	case scene.Linear, scene.Radial:
-		c.op("/" + c.intern("Shading", "S", c.shading(f, true)) + " sh")
-	default:
-		g := *f
-		g.Stops = nil
-		for _, s := range f.Stops {
-			g.Stops = append(g.Stops, scene.Stop{Offset: s.Offset, Opacity: 1,
-				Color: scene.Color{Kind: scene.Gray, V: [4]float64{clamp(s.Opacity)}}})
-		}
-		e := c.w.extent
-		c.fill(box(-e, -e, e, e), &g)
+// maskFill paints the opacity of a gradient as gray over the box.
+func (c *content) maskFill(f *scene.Fill, b scene.Rect) {
+	g := *f
+	g.Stops = nil
+	for _, s := range f.Stops {
+		g.Stops = append(g.Stops, scene.Stop{Offset: s.Offset, Opacity: 1,
+			Color: scene.Color{Kind: scene.Gray, V: [4]float64{clamp(s.Opacity)}}})
 	}
+	c.fill(box(b.X0, b.Y0, b.X1, b.Y1), &g)
 }
 
 func box(x0, y0, x1, y1 float64) *scene.PathData {
@@ -370,7 +384,7 @@ func (c *content) fill(d *scene.PathData, f *scene.Fill) {
 		}
 		c.push()
 		c.clip(d)
-		c.op("/" + c.intern("Shading", "S", c.shading(f, false)) + " sh")
+		c.op("/" + c.intern("Shading", "S", c.shading(f)) + " sh")
 		c.pop()
 		return
 	case scene.Square:
@@ -480,7 +494,8 @@ func (c *content) tiles(d *scene.PathData, f *scene.Fill) {
 	}
 	x0, y0, x1, y1 = math.Floor(x0+1e-6), math.Floor(y0+1e-6), math.Ceil(x1-1e-6), math.Ceil(y1-1e-6)
 	im := f.Image
-	if (x1-x0)*(y1-y0) <= float64(TileImages) {
+	// with huge numbers x++ would change nothing and the loops would not end
+	if (x1-x0)*(y1-y0) <= float64(TileImages) && max(-x0, -y0, x1, y1) < 1e9 {
 		c.push()
 		c.clip(d)
 		if im.Mask {

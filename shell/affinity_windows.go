@@ -227,8 +227,11 @@ func affinityExes() (out []string) {
 
 // ---- COM ----
 
-type comObject struct{ vtbl *[8]uintptr }
+type comObject struct{ vtbl *[32]uintptr }
 
+// call is like syscall.SyscallN: what the arguments point to must not move during the call.
+//
+//go:uintptrescapes
 func (o *comObject) call(slot int, args ...uintptr) uintptr {
 	r, _, _ := syscall.SyscallN(o.vtbl[slot], append([]uintptr{uintptr(unsafe.Pointer(o))}, args...)...)
 	return r

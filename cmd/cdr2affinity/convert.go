@@ -13,7 +13,7 @@ import (
 )
 
 // convert reads a CDR drawing and writes it as a PDF.
-func convert(in string, out io.Writer) (warnings []string, err error) {
+func convert(in string, out io.Writer) (*scene.Report, error) {
 	if err := checkKind(in); err != nil {
 		return nil, err
 	}
@@ -24,11 +24,14 @@ func convert(in string, out io.Writer) (warnings []string, err error) {
 	if !shell.KeepPage() {
 		scene.ShowAll(doc)
 	}
+	scene.Survey(doc)
 	b := bufio.NewWriterSize(out, 1<<20)
 	if err := pdf.Write(b, doc, fonts.System()); err != nil {
 		return nil, err
 	}
-	return doc.Warnings, b.Flush()
+	r := &doc.Report
+	r.Pages, r.Notes = len(doc.Pages), doc.Warnings
+	return r, b.Flush()
 }
 
 // checkKind refuses files that cannot be CorelDRAW drawings: a CDR is a ZIP package, or RIFF

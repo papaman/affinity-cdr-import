@@ -49,6 +49,7 @@ func (w *writer) glyphs(p *scene.Paragraph) []glyph {
 	for i := range p.Spans {
 		s := &p.Spans[i]
 		f := w.find(s)
+		w.use(s)
 		if f == nil {
 			continue
 		}
@@ -326,8 +327,15 @@ func (c *content) text(t *scene.Text) {
 	if !(math.Abs(det) > 1e-12) || math.IsInf(det, 0) {
 		return
 	}
-	lines := c.w.layout(t)
 	key := alpha(t.Opacity, t.Blend)
+	if key != (gsKey{}) && overlaps(t) {
+		u := *t
+		u.Opacity, u.Blend = 1, ""
+		c.group(key, func(g *content) { g.text(&u) })
+		return
+	}
+	lines := c.w.layout(t)
+	c.w.measure(lines, t.M)
 	scale := math.Sqrt(math.Abs(det))
 	// The scale goes into the font size, so that Affinity shows the real size.
 	unit := scene.Matrix{A: 1 / scale, D: 1 / scale}.Then(t.M)
@@ -346,6 +354,19 @@ func (c *content) text(t *scene.Text) {
 	for i := range lines {
 		c.decorate(&lines[i], t.M, key)
 	}
+}
+
+// overlaps reports whether parts of the text lie on each other: outline on fill, bar on letters.
+func overlaps(t *scene.Text) bool {
+	for _, p := range t.Paras {
+		for i := range p.Spans {
+			s := &p.Spans[i]
+			if s.Fill != nil && s.Stroke != nil && UnitForm || s.Underline || s.Strike {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // textRun writes glyphs into one BT ... ET.
@@ -565,6 +586,9 @@ func (c *content) decorate(l *line, m scene.Matrix, key gsKey) {
 			d := box(x0+s.DX*s.Size, y, end+s.DX*s.Size, y+h)
 			for k := range d.Segs {
 				d.Segs[k].P[0] = m.Apply(d.Segs[k].P[0])
+			}
+			if s.Stroke != nil {
+				c.w.doc.Report.AddLength(s.Stroke.Color, d.Length())
 			}
 			c.path(&scene.Path{Data: *d, Fill: s.Fill, Stroke: s.Stroke, Opacity: 1 - key.opacity, Blend: key.blend})
 		}

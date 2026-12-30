@@ -10,11 +10,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"cdr2affinity/scene"
 )
 
-func fake(in string, w io.Writer) ([]string, error) {
+func fake(in string, w io.Writer) (*scene.Report, error) {
 	_, err := io.WriteString(w, "%PDF "+in)
-	return []string{"note"}, err
+	return &scene.Report{Notes: []string{"note"}}, err
 }
 
 func mk(t *testing.T, parts ...string) string {
@@ -37,6 +39,8 @@ func TestArgs(t *testing.T) {
 		{"--convert|a|b", CmdConvert, 2, false}, {"--convert|a", 0, 0, true}, {"--install|--quiet", CmdInstall, 0, false},
 		{"--install|--uninstall", 0, 0, true}, {"--install|x", 0, 0, true}, {"--nope", 0, 0, true},
 		{"--|--x.cdr", CmdOpen, 1, false}, {"--quiet|a.cdr", CmdOpen, 1, false},
+		{"--batch|d", CmdBatch, 1, false}, {"--batch|d|o|--subfolders", CmdBatch, 2, false}, {"--batch", 0, 0, true},
+		{"--batch|a|b|c", 0, 0, true}, {"--subfolders|a.cdr", 0, 0, true}, {"--batch|d|--convert", 0, 0, true},
 	} {
 		var av []string
 		if c.in != "" {
@@ -110,13 +114,13 @@ func TestConvertTo(t *testing.T) {
 	if _, err := ConvertTo(fake, in, in); err == nil {
 		t.Error("wrote over the CDR")
 	}
-	if w, err := ConvertTo(fake, in, out); err != nil || len(w) != 1 {
+	if w, err := ConvertTo(fake, in, out); err != nil || len(w.Notes) != 1 {
 		t.Error(w, err)
 	}
 	bad := []Converter{
-		func(string, io.Writer) ([]string, error) { panic("x") },
-		func(string, io.Writer) ([]string, error) { return nil, errors.New("x") },
-		func(string, io.Writer) ([]string, error) { return nil, nil },
+		func(string, io.Writer) (*scene.Report, error) { panic("x") },
+		func(string, io.Writer) (*scene.Report, error) { return nil, errors.New("x") },
+		func(string, io.Writer) (*scene.Report, error) { return nil, nil },
 	}
 	for i, c := range bad {
 		if _, err := ConvertTo(c, in, out); err == nil {

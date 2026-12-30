@@ -242,8 +242,8 @@ func TestRestrictedFontBecomesCurves(t *testing.T) {
 	if strings.Contains(s, "/FontFile") || strings.Contains(s, "BT") || !strings.Contains(s, " c\n") {
 		t.Error("expected curves")
 	}
-	if !strings.Contains(strings.Join(doc.Warnings, "\n"), "does not allow embedding") {
-		t.Error(doc.Warnings)
+	if r := doc.Report.Fonts; len(r) != 1 || !r[0].Outlined || len(doc.Warnings) != 0 {
+		t.Errorf("%+v %q", r, doc.Warnings)
 	}
 }
 
@@ -252,4 +252,64 @@ func TestOddInput(t *testing.T) {
 	render(t, nil, &scene.Path{Opacity: 1}, &scene.Path{Data: scene.PathData{Segs: []scene.Seg{{Kind: scene.LineTo}, {Kind: scene.Close}, {Kind: scene.LineTo, P: [3]scene.Point{{X: nan}}}}}, Fill: &scene.Fill{Kind: scene.Conical}, Stroke: &scene.Stroke{Width: nan, Dash: []float64{0, 0}}, Opacity: nan},
 		&scene.Path{Data: square(0, 0, 1, 1), Fill: &scene.Fill{Kind: scene.Bitmap}, Opacity: 1}, &scene.Group{Clip: &scene.PathData{}, Opacity: 0, Children: []scene.Node{&scene.Image{}, textNode(0, 0, "x"), &scene.Text{}}},
 		&scene.Image{Data: &scene.ImageData{JPEG: []byte{1}}, Opacity: 1})
+}
+
+func TestTransparencyStructure(t *testing.T) {
+	r, black := square(0, 0, 9, 9), scene.Color{V: [4]float64{0, 0, 0, 1}}
+	spot := scene.Color{Kind: scene.Spot, SpotName: "CutContour", V: [4]float64{0, 1, 0, 0}, Tint: 1}
+	fill := &scene.Fill{Color: black}
+	fading := func(k scene.FillKind) *scene.Fill {
+		return &scene.Fill{Kind: k, P1: scene.Point{X: 9}, Stops: []scene.Stop{{Color: black, Opacity: 1}, {Offset: 1, Color: black}}}
+	}
+	isGroup := "/Group<</S/Transparency>>"
+
+	s, _ := render(t, nil, &scene.Path{Data: r, Fill: fill, Stroke: &scene.Stroke{Width: 1}, Opacity: .5})
+	has(t, s, isGroup, "re\nB*", "/ca .5/CA .5")
+
+	s, _ = render(t, nil, &scene.Path{Data: r, Fill: fill, Opacity: .5}, &scene.Path{Data: r, Stroke: &scene.Stroke{Width: 1}, Opacity: .5})
+	if strings.Contains(s, "/Subtype/Form") {
+		t.Error("one paint needs no group")
+	}
+
+	s, _ = render(t, nil, &scene.Path{Data: r, Fill: fading(scene.Linear), Stroke: &scene.Stroke{Width: 1, Color: spot}, Opacity: 1})
+	has(t, s, "/BBox[-1 -1 10 10]/Group<</S/Transparency/CS/DeviceGray>>", "/S/Luminosity", "[/Separation/CutContour/DeviceCMYK", " CS 1 SCN")
+	if strings.Contains(s, isGroup) {
+		t.Error("an opaque cut line must not be in a transparency group")
+	}
+	if strings.Count(s, "/PatternType 2") != 1 {
+		t.Error("a fill of one colour needs no gradient, only its mask")
+	}
+
+	s, _ = render(t, nil, &scene.Path{Data: r, Fill: fading(scene.Conical), Opacity: 1})
+	if strings.Count(s, "/S/Luminosity") != 1 {
+		t.Error("one mask expected")
+	}
+
+	in := []scene.Node{&scene.Path{Data: r, Fill: fill, Opacity: 1}, &scene.Path{Data: r, Fill: fill, Opacity: 1}}
+	clip := square(0, 0, 5, 5)
+	s, _ = render(t, nil, &scene.Group{Clip: &clip, Opacity: 1, Children: in})
+	if !regexp.MustCompile(`q\n0 0 5 5 re\nW\* n\nq /X\d+ Do Q\nQ\n`).MatchString(s) || strings.Contains(s, isGroup) {
+		t.Error("a clip stands directly around one plain Form")
+	}
+	s, _ = render(t, nil, &scene.Group{Clip: &clip, Opacity: 1, Children: []scene.Node{&scene.Group{Opacity: 1, Children: in}}})
+	if strings.Count(s, "/Subtype/Form") != 1 {
+		t.Error("a group in a clip needs no second Form")
+	}
+
+	s, doc := render(t, nil, &scene.Group{Clip: &scene.PathData{}, Opacity: 1, Children: in})
+	if strings.Contains(s, "f*") || len(doc.Warnings) != 1 {
+		t.Error("empty clip", doc.Warnings)
+	}
+}
+
+func TestTextOpacityStaysPlain(t *testing.T) {
+	n := textNode(0, scene.Left, "abc")
+	n.Opacity = .5
+	s, _ := render(t, system(t), n)
+	if strings.Contains(s, "/Subtype/Form") {
+		t.Error("plain text needs no group")
+	}
+	n.Paras[0].Spans[0].Underline = true
+	s, _ = render(t, system(t), n)
+	has(t, s, "/Group<</S/Transparency>>", " Tj")
 }

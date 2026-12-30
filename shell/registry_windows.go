@@ -17,10 +17,10 @@ const (
 	hkcu = syscall.HKEY_CURRENT_USER
 	hklm = syscall.HKEY_LOCAL_MACHINE
 
-	valInstalled = "InstalledExe" // full path; present = installed
-	valCreated   = "CreatedKeys"  // shared keys that did not exist before installing
-	valHideNotes = "HideNotes"
-	valKeepPage  = "KeepPage"
+	valInstalled  = "InstalledExe" // full path; present = installed
+	valCreated    = "CreatedKeys"  // shared keys that did not exist before installing
+	valHideReport = "HideReport"   // version 1.0 had HideNotes, for notes only
+	valKeepPage   = "KeepPage"
 )
 
 func openKey(root syscall.Handle, path string) (h syscall.Handle, err error) {
@@ -346,8 +346,8 @@ func setFlag(name string, on bool) {
 	deleteEmpty(regApp)
 }
 
-func hideNotes() bool        { return flag(valHideNotes) }
-func setHideNotes(hide bool) { setFlag(valHideNotes, hide) }
+func hideReport() bool        { return flag(valHideReport) }
+func setHideReport(hide bool) { setFlag(valHideReport, hide) }
 
 // KeepPage tells whether the user wants CorelDRAW's page size even when artwork lies outside it.
 func KeepPage() bool        { return flag(valKeepPage) }

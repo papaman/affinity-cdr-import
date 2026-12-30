@@ -254,33 +254,28 @@ func function(n int, get func(i int) (float64, []float64)) string {
 	return "<</FunctionType 3/Domain[0 1]/Functions[" + f.String() + "]/Bounds[" + b.String()[1:] + "]/Encode[" + e.String()[1:] + "]>>"
 }
 
-// shading returns the shading dictionary of a linear or radial fill; mask = opacity as gray.
-func (c *content) shading(f *scene.Fill, mask bool) string {
+// shading returns the shading dictionary of a linear or radial fill.
+func (c *content) shading(f *scene.Fill) string {
 	stops := common(f.Stops)
 	space := "/DeviceGray"
-	if !mask {
-		switch stops[0].Color.Kind {
-		case scene.CMYK:
-			space = "/DeviceCMYK"
-		case scene.RGB:
-			space = "/DeviceRGB"
-		case scene.Lab:
-			space = labSpace
-		case scene.Spot, scene.Registration:
-			c.separation(stops[0].Color)
-			name := stops[0].Color.SpotName
-			if stops[0].Color.Kind == scene.Registration {
-				name = "All"
-			} else if name == "" || name == "None" {
-				name += "Spot"
-			}
-			space = c.w.spots[name]
+	switch stops[0].Color.Kind {
+	case scene.CMYK:
+		space = "/DeviceCMYK"
+	case scene.RGB:
+		space = "/DeviceRGB"
+	case scene.Lab:
+		space = labSpace
+	case scene.Spot, scene.Registration:
+		c.separation(stops[0].Color)
+		name := stops[0].Color.SpotName
+		if stops[0].Color.Kind == scene.Registration {
+			name = "All"
+		} else if name == "" || name == "None" {
+			name += "Spot"
 		}
+		space = c.w.spots[name]
 	}
 	fn := function(len(stops), func(i int) (float64, []float64) {
-		if mask {
-			return stops[i].Offset, []float64{clamp(stops[i].Opacity)}
-		}
 		return stops[i].Offset, values(stops[i].Color)
 	})
 	typ, co := 2, nums(3, f.P0.X, f.P0.Y, f.P1.X, f.P1.Y)
@@ -295,5 +290,5 @@ func (c *content) paint(f *scene.Fill) string {
 	if f.Kind == scene.Solid {
 		return c.color(f.Color, false)
 	}
-	return "/Pattern cs /" + c.intern("Pattern", "P", "<</PatternType 2/Shading"+c.shading(f, false)+">>") + " scn"
+	return "/Pattern cs /" + c.intern("Pattern", "P", "<</PatternType 2/Shading"+c.shading(f)+">>") + " scn"
 }

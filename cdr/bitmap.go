@@ -64,7 +64,7 @@ func decodeBitmap(b []byte, img *scene.ImageData) (mono bool, note string, err e
 		}
 	}()
 	r := newRd(b)
-	r.skip(50)
+	r.skip(pictureStart(b))
 	im, err := readRImage(r, false)
 	if err != nil {
 		return false, "", err
@@ -129,6 +129,9 @@ func (im *rimage) pixels(img *scene.ImageData) (mono bool, note string, err erro
 		}
 		return true, "", nil
 	case im.palette != nil && im.bpp <= 8:
+		if w*h > 1<<29 {
+			return false, "", errors.New("the picture is too big")
+		}
 		img.Comps = 3
 		img.Pix = make([]byte, w*h*3)
 		for y := 0; y < h; y++ {
@@ -226,7 +229,7 @@ func parseTwoColour(b []byte) (id uint32, p twoColour, ok bool) {
 	bpp := r.u16()
 	r.skip(4)
 	size := int(r.u32())
-	if r.bad || bpp != 1 || p.w <= 0 || p.h <= 0 || p.w > 1<<14 || p.h > 1<<14 || size <= 0 || size > r.left() {
+	if r.bad || bpp != 1 || p.w <= 0 || p.h <= 0 || p.w > 1<<12 || p.h > 1<<12 || size <= 0 || size > r.left() {
 		return id, p, false
 	}
 	p.bits = r.b[len(r.b)-size:]

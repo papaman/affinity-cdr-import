@@ -17,7 +17,12 @@ type findKey struct {
 	weight       int
 }
 
-type foundFont struct{ f *fonts.Font }
+type foundFont struct {
+	f       *fonts.Font
+	name    string
+	missing bool // f is a substitute, or nil
+	used    bool
+}
 
 // pdfFont collects the glyphs of one embedded font; it is written at the end of the file.
 type pdfFont struct {
@@ -44,13 +49,13 @@ func (w *writer) find(s *scene.Span) *fonts.Font {
 		return r.f
 	}
 	var f *fonts.Font
-	exact := false
+	exact, damaged := false, false
 	if w.fs != nil {
 		f, exact = w.fs.Find(s.Font, s.Bold, s.Italic, s.Weight)
 	}
 	if f != nil && f.Load() != nil {
 		w.warn("The font %q is damaged and could not be read.", s.Font)
-		f, exact = nil, true
+		f, damaged = nil, true
 		if g, _ := w.fs.Find("Arial", s.Bold, s.Italic, s.Weight); g != nil && g.Load() == nil {
 			f = g
 		}
@@ -62,16 +67,15 @@ func (w *writer) find(s *scene.Span) *fonts.Font {
 			want = 700
 		}
 	}
+	missing := !exact || damaged || f == nil
 	switch {
-	case f == nil && exact:
+	case damaged && f == nil:
 	case f == nil:
 		w.warn("The font %q is not installed and there is no other font to use: its text is missing.", s.Font)
-	case !exact:
-		w.warn("The font %q is not installed on this computer. The text was set in %q; letter shapes and widths can differ.", s.Font, f.Full)
 	case f.Italic != s.Italic && s.Italic || math.Abs(float64(f.Weight-want)) > 250 && (s.Bold || s.Weight != 0):
-		w.warn("The font %q has no style like the one in the drawing (weight %d, italic %t). %q was used.", s.Font, want, s.Italic, f.Full)
+		missing = true
 	}
-	w.found[k] = &foundFont{f}
+	w.found[k] = &foundFont{f: f, name: styledName(s.Font, want, s.Italic), missing: missing}
 	return f
 }
 
@@ -84,14 +88,7 @@ func (w *writer) font(f *fonts.Font) *pdfFont {
 	w.fonts[f] = p
 	p.embed, p.subset = f.CanEmbed()
 	p.subset = p.subset && Subset
-	switch {
-	case f.Kind() == fonts.NoProgram:
-		p.curves = true
-		w.warn("The font %q has a format that a PDF file cannot hold. Its text was converted to curves.", f.Full)
-	case !p.embed && RestrictedFonts == RestrictedCurves:
-		p.curves = true
-		w.warn("The licence of the font %q does not allow embedding. Its text was converted to curves.", f.Full)
-	}
+	p.curves = f.Kind() == fonts.NoProgram || !p.embed && RestrictedFonts == RestrictedCurves
 	if !p.curves {
 		p.id = w.alloc()
 		p.name = w.name("F")

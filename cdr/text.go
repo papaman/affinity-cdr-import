@@ -23,6 +23,7 @@ type textBody struct {
 	Paras  []textPara
 	OnPath bool     // fitted to a path: every character carries its own shift and rotation
 	Notes  []string // plain-language remarks on what is not converted exactly
+	runs   int
 }
 
 type textFrame struct {
@@ -45,8 +46,16 @@ type charStyle struct {
 	Latin, RTL, FarEast fontStyle
 	Fill                *scene.Fill
 	Stroke              *scene.Stroke
+	Line                textLine
 	DX, DY              float64 // em
 	Rotate              float64 // degrees
+}
+
+// textLine is what scene.Stroke does not hold.
+type textLine struct {
+	Given  bool // the text itself says whether it has an outline
+	Behind bool // behind the fill
+	Scale  bool // the width grows with the text
 }
 
 type fontStyle struct {
@@ -75,15 +84,18 @@ const (
 	normalLead  = 1.2           // CorelDRAW 100 % line spacing in font sizes
 	smallCaps   = 0.75
 	scriptSize  = 0.5
+	maxRuns     = 1 << 18 // in one text; more is damage
+	maxChars    = 1 << 20 // in one paragraph
 )
 
 var errText = errors.New("cdr: damaged text record")
 
 // textReader reads little-endian values; after an overrun every read returns zero and bad is set.
 type textReader struct {
-	b   []byte
-	p   int
-	bad bool
+	b         []byte
+	p         int
+	bad       bool
+	lastCount int // letters of the last paragraph, see readParts
 }
 
 func (r *textReader) left() int { return len(r.b) - r.p }
@@ -196,7 +208,12 @@ func (t *textBody) readPara(r *textReader, artistic bool) {
 	ps := t.paraStyle(base)
 
 	styles := []charStyle{}
-	for i, n := 0, r.count(6); i < n && !r.bad; i++ {
+	runs := r.count(6)
+	if t.runs += runs; t.runs > maxRuns {
+		r.bad = true
+		return
+	}
+	for i, n := 0, runs; i < n && !r.bad; i++ {
 		r.u16() // number of characters (one more in the last run)
 		f1, f2 := r.u16(), r.u16()
 		if f2&4 != 0 {
@@ -213,6 +230,10 @@ func (t *textBody) readPara(r *textReader, artistic bool) {
 	}
 
 	n := r.count(8)
+	if n > maxChars {
+		r.bad = true
+		return
+	}
 	desc := r.take(8 * n)
 	data := r.take(r.count(1))
 	r.take(1)
@@ -549,32 +570,98 @@ func (t *textBody) charStyle(m styleMap) charStyle {
 		col, ok := parseColorString(fill.str("primaryColor"))
 		if !ok {
 			col = black
+			if ft == 1 && len(fill) > 0 {
+				t.note("The fill colour of a text could not be read; black is used.")
+			}
 		}
 		s.Fill = &scene.Fill{Kind: scene.Solid, Color: col}
 		if ft != 1 {
 			t.note("A gradient or pattern fill of a text is converted to a plain colour.")
 		}
 	}
+	s.Stroke, s.Line = t.outline(c, black)
+	return s
+}
+
+// outline reads the outline of letters. Only the width tells whether there is one, as for shapes:
+// "type" is "0" or missing in visible and in invisible outlines alike.
+func (t *textBody) outline(c styleMap, black scene.Color) (*scene.Stroke, textLine) {
 	o := c.sub("outline")
-	width, kind := o.num("width", 0), o.str("type")
-	// Width 0 means no outline, as it does for shapes.
-	if width > 0 && (kind == "" || kind == "0") {
-		col, ok := parseColorString(o.str("color"))
-		if !ok {
-			col = black
-		}
-		s.Stroke = &scene.Stroke{Width: max(width, 0) * textUnit, Color: col, NibScale: 1, MiterLimit: 10}
-		if v := o.int("endCaps"); v == 1 || v == 2 {
-			s.Stroke.Cap = v
-		}
-		if v := o.int("joinType"); v == 1 || v == 2 {
-			s.Stroke.Join = v
-		}
-		if a := o.num("miterLimit", 0); a > 0 && a < 180 { // degrees
-			s.Stroke.MiterLimit = 1 / math.Sin(a*math.Pi/360)
+	_, given := o["width"]
+	l := textLine{Given: given, Behind: o.int("behindFill") == 1, Scale: o.int("scaleWithObject") == 1}
+	width := o.num("width", -1)
+	if c["outline"] != nil && o == nil || given && width < 0 {
+		t.note("The outline of a text could not be read and may be missing.")
+	}
+	if width <= 0 {
+		return nil, l
+	}
+	col, ok := parseColorString(o.str("color"))
+	if !ok {
+		col = black
+		t.note("The outline colour of a text could not be read; black is used.")
+	}
+	if o.num("type", 0) != 0 {
+		t.note("A text has an outline of an unknown kind; please check it.")
+	}
+	if o.num("dashDotSpec", 0) != 0 || strings.Contains(o.str("dashDotSpec"), ",") {
+		t.note("A dashed outline of a text is drawn as a solid line.")
+	}
+	if a := o.num("aspect", 100); a > 0 && a != 100 {
+		t.note("The outline of a text has a slanted pen in CorelDRAW; here its width is even.")
+	}
+	if o.num("justification", 0) != 0 {
+		t.note("The outline of a text lies inside or outside the letters in CorelDRAW; here it is centred.")
+	}
+	if o.int("overprint") == 1 {
+		t.note("The outline of a text does not overprint here.")
+	}
+	s := &scene.Stroke{Width: width * textUnit, Color: col, NibScale: 1, MiterLimit: 10}
+	if v := o.int("endCaps"); v == 1 || v == 2 {
+		s.Cap = v
+	}
+	if v := o.int("joinType"); v == 1 || v == 2 {
+		s.Join = v
+	}
+	if a := o.num("miterLimit", 0); a > 0 && a < 180 { // degrees
+		s.MiterLimit = 1 / math.Sin(a*math.Pi/360)
+	}
+	return s, l
+}
+
+// objectLine brings the outlines in line with the text object: line is its own outline record,
+// nil = none. It reports whether the outlines belong behind the letters.
+func (t *textBody) objectLine(line *scene.Stroke, lineBehind bool, scale float64) bool {
+	has, front, behind := false, false, false
+	for i := range t.Paras {
+		for j := range t.Paras[i].Runs {
+			s := &t.Paras[i].Runs[j].Style
+			if !s.Line.Given && s.Stroke == nil && line != nil {
+				s.Stroke, s.Line = line, textLine{Behind: lineBehind}
+			}
+			if s.Stroke == nil {
+				continue
+			}
+			if s.Line.Scale {
+				k := *s.Stroke
+				k.Width *= scale
+				s.Stroke = &k
+			}
+			has = true
+			if s.Line.Behind && s.Fill != nil {
+				behind = true
+			} else {
+				front = true
+			}
 		}
 	}
-	return s
+	if line != nil && !has {
+		t.note("A text object has an outline, but its letters have none; please check it.")
+	}
+	if behind && front {
+		t.note("Some outlines of a text lie behind the letters in CorelDRAW; here they are in front.")
+	}
+	return behind && !front
 }
 
 // toScene builds the scene object. Text that is not paragraph text gets no frame size.

@@ -31,12 +31,19 @@ type dialog struct {
 	Details  string
 	Owner    uintptr
 	Top      bool // stay above Affinity, which comes to the front while it starts
+	Side     bool // with Top: at the right edge, to leave the middle to the windows of Affinity
 }
 
 var dialogTop = sync.OnceValue(func() uintptr {
 	return syscall.NewCallback(func(hwnd, msg, wp, lp, ref uintptr) uintptr {
 		if msg == 0 { // TDN_CREATED
-			user("SetWindowPos", hwnd, ^uintptr(0), 0, 0, 0, 0, 0x13) // topmost, same size and place
+			x, y, flags := 0, 0, uintptr(0x13) // same size and place
+			if ref != 0 {
+				r, work := new(rect), workArea()
+				user("GetWindowRect", hwnd, uintptr(unsafe.Pointer(r)))
+				x, y, flags = max(int(work.l), int(work.r-(r.r-r.l))-16), int(r.t), 0x11
+			}
+			user("SetWindowPos", hwnd, ^uintptr(0), uintptr(x), uintptr(y), 0, 0, flags) // topmost
 		}
 		return 0
 	})
@@ -119,6 +126,9 @@ func (d dialog) show(t *Text) (button int, checked bool) {
 	}
 	if d.Top {
 		le.PutUint64(c[140:], uint64(dialogTop()))
+		if d.Side {
+			c[148] = 1
+		}
 	}
 	var pressed, check int32
 	r, _, _ := proc.Call(uintptr(unsafe.Pointer(c)), uintptr(unsafe.Pointer(&pressed)), 0, uintptr(unsafe.Pointer(&check)))

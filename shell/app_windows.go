@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"cdr2affinity/scene"
 )
 
 // Main runs the program and gives the exit code: 0 good, 1 failed, 2 wrong command, 3 cancelled.
@@ -18,9 +20,9 @@ func Main(conv Converter, argv []string) int {
 	t := language(a.Lang, uiLanguage())
 	if err != nil {
 		attachConsole()
-		fmt.Fprintf(os.Stderr, "error: %v\n%s\n", err, Usage)
+		fmt.Fprintf(os.Stderr, "error: %s\n%s\n", noteIn(t, err.Error()), Usage)
 		if !a.Quiet && a.Cmd != CmdConvert {
-			dialog{Icon: iconError, Head: t.BadArgs, Text: err.Error() + "\n\n" + Usage}.show(t)
+			dialog{Icon: iconError, Head: t.BadArgs, Text: noteIn(t, err.Error()) + "\n\n" + Usage}.show(t)
 		}
 		return 2
 	}
@@ -30,14 +32,19 @@ func Main(conv Converter, argv []string) int {
 		fmt.Println(AppName, AppVersion)
 	case CmdConvert:
 		attachConsole()
-		return cmdConvert(conv, a, os.Stderr)
+		return cmdConvert(conv, t, a, os.Stderr)
+	case CmdBatch:
+		attachConsole()
+		return cmdBatch(conv, a, t, os.Stdout, os.Stderr)
+	case CmdWorker:
+		return workerMain(conv, os.Stdin, os.Stdout)
 	case CmdInstall:
 		return doInstall(t, a.Quiet)
 	case CmdUninstall:
 		return doUninstall(t, a.Quiet)
 	case CmdOpen:
 		repair(t, a.Quiet)
-		return openFiles(conv, t, a.Files, a.Quiet)
+		return openAll(conv, t, a.Files, a.Quiet)
 	default:
 		repair(t, a.Quiet)
 		return mainWindow(conv, t)
@@ -47,7 +54,7 @@ func Main(conv Converter, argv []string) int {
 
 func fail(t *Text, head string, err error, quiet bool) int {
 	attachConsole()
-	fmt.Fprintln(os.Stderr, "error:", err)
+	fmt.Fprintln(os.Stderr, "error:", noteIn(t, err.Error()))
 	if !quiet {
 		dialog{Icon: iconError, Head: head, Text: fileError(t, err)}.show(t)
 	}
@@ -108,17 +115,18 @@ func repair(t *Text, quiet bool) {
 
 func mainWindow(conv Converter, t *Text) int {
 	for {
-		d := dialog{Icon: iconApp, Head: t.WindowHead, Text: t.WindowNotInstalled, Check: t.ShowNotes, Checked: !hideNotes()}
+		d := dialog{Icon: iconApp, Head: t.WindowHead, Text: t.WindowNotInstalled, Check: t.ShowNotes, Checked: !hideReport()}
 		type action int
 		const (
 			aConvert action = iota
+			aFolder
 			aInstall
 			aDefault
 			aRemove
 			aPage
 		)
-		acts := []action{aConvert}
-		d.Buttons = []string{t.BtnConvert}
+		acts := []action{aConvert, aFolder}
+		d.Buttons = []string{t.BtnConvert, t.BtnFolder}
 		add := func(a action, s string) { acts = append(acts, a); d.Buttons = append(d.Buttons, s) }
 		if checkInstall(t) == notInstalled {
 			add(aInstall, t.BtnInstall)
@@ -139,15 +147,21 @@ func mainWindow(conv Converter, t *Text) int {
 		b, notes := d.show(t)
 		if b < idFirst || b-idFirst >= len(acts) {
 			if b == idCancel {
-				setHideNotes(!notes)
+				setHideReport(!notes)
 			}
 			return 0
 		}
-		setHideNotes(!notes)
+		setHideReport(!notes)
 		switch acts[b-idFirst] {
 		case aConvert:
 			if files := chooseFiles(t); len(files) > 0 {
 				return openFiles(conv, t, files, false)
+			}
+		case aFolder:
+			if dir := chooseFolder(t); dir != "" {
+				if code := batchWindow(conv, t, dir, false); code >= 0 {
+					return code
+				}
 			}
 		case aInstall:
 			doInstall(t, false)
@@ -167,7 +181,7 @@ type result struct {
 	name string
 	pdf  string
 	how  opened
-	warn []string
+	rep  *scene.Report
 	err  error
 }
 
@@ -190,7 +204,7 @@ func openFiles(conv Converter, t *Text, files []string, quiet bool) int {
 				status(fmt.Sprintf(t.ConvertingN, i+1, len(files), name))
 			}
 			r := result{name: name}
-			r.pdf, r.warn, r.err = store.Convert(conv, f)
+			r.pdf, r.rep, r.err = store.Convert(conv, f)
 			if stopped() {
 				return
 			}
@@ -209,81 +223,56 @@ func openFiles(conv Converter, t *Text, files []string, quiet bool) int {
 	return report(t, results, quiet)
 }
 
-// report shows at most one window for errors and notes together.
+// report shows at most one window for everything there is to say about the opened files.
 func report(t *Text, results []result, quiet bool) int {
-	var bad, notes, details []string
-	var noAffinity *result
-	for i := range results {
-		r := &results[i]
-		prefix := ""
-		if len(results) > 1 {
-			prefix = r.name + ": "
-		}
+	var files []fileReport
+	var failed []string
+	noAffinity := ""
+	for _, r := range results {
+		f := fileReport{Name: r.name, Report: r.rep}
 		if r.err != nil {
-			bad = append(bad, r.name+": "+fileError(t, r.err))
-			details = append(details, r.name+": "+r.err.Error())
+			f.Report, f.Failed, f.Detail = nil, plainError(t, r.err), r.err.Error()
 			var d *DetailError
 			if errors.As(r.err, &d) {
-				details = append(details, d.Detail)
+				f.Detail += "\n" + d.Detail
 			}
-			continue
+			failed = append(failed, r.name+": "+noteIn(t, f.Detail))
+		} else if r.how != openedAffinity && noAffinity == "" {
+			text := t.NoAffinityViewer
+			if r.how == openedFolder {
+				text = t.NoAffinityFolder
+			}
+			noAffinity = fmt.Sprintf(text, r.pdf)
 		}
-		if r.how != openedAffinity && noAffinity == nil {
-			noAffinity = r
-		}
-		for _, w := range uniq(r.warn) {
-			notes = append(notes, prefix+w)
-		}
+		files = append(files, f)
 	}
 	code := 0
-	if len(bad) > 0 {
+	if len(failed) > 0 {
 		code = 1
 	}
 	if quiet {
 		if code != 0 {
 			attachConsole()
-			fmt.Fprintln(os.Stderr, "error:", strings.Join(details, "\n"))
+			fmt.Fprintln(os.Stderr, "error:", strings.Join(failed, "\n"))
 		}
 		return code
 	}
-	if hideNotes() {
-		notes = nil
-	}
-	if noAffinity != nil {
-		text := t.NoAffinityViewer
-		if noAffinity.how == openedFolder {
-			text = t.NoAffinityFolder
-		}
-		dialog{Top: true, Icon: iconWarning, Head: t.NoAffinityHead, Text: fmt.Sprintf(text, noAffinity.pdf)}.show(t)
-	}
-	if len(bad) > 0 {
-		head := t.ErrorHead
-		if len(bad) > 1 {
-			head = fmt.Sprintf(t.ErrorsHead, len(bad))
-		}
-		text := bullets(t, bad, 6)
-		if len(bad) == 1 {
-			text = bad[0]
-		}
-		if len(notes) > 0 {
-			text += "\n\n" + t.NotesAlso + "\n" + bullets(t, notes, 4)
-		}
-		dialog{Top: true, Icon: iconError, Head: head, Text: text, Details: clip(strings.Join(details, "\n"), 3000)}.show(t)
-	} else if len(notes) > 0 {
-		d := dialog{Top: true, Icon: iconInfo, Head: t.NotesHead, Text: bullets(t, notes, 6), Check: t.DontShow}
-		if len(notes) > 6 {
-			d.Details = clip(strings.Join(notes, "\n"), 3000)
-		}
+	v := chooseView(t, files, noAffinity, hideReport())
+	d := dialog{Top: true, Head: v.Head, Text: v.Text, Details: v.Details}
+	switch v.Kind {
+	case viewNotice:
+		showNotice(v.Head, v.Text)
+	case viewError:
+		d.Icon = iconError
+		d.show(t)
+	case viewWarn:
+		d.Icon = iconWarning
+		d.show(t)
+	case viewCheck:
+		d.Icon, d.Side, d.Check = iconWarning, true, t.DontShow
 		if _, hide := d.show(t); hide {
-			setHideNotes(true)
+			setHideReport(true)
 		}
 	}
 	return code
-}
-
-func clip(s string, n int) string {
-	if r := []rune(s); len(r) > n {
-		return string(r[:n]) + "..."
-	}
-	return s
 }

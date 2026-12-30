@@ -31,13 +31,16 @@ type progress struct {
 // current is the window of the running job. There is one job at a time, on the main thread.
 var (
 	current     *progress
-	progressCls = sync.OnceValue(registerProgressClass)
+	progressCls = sync.OnceValue(func() *uint16 { return registerClass("CDRtoAffinityProgress", progressProc) })
 )
 
+// The arguments must stay in place: Windows calls back into Go, which can move the stack.
+//
+//go:uintptrescapes
 func user(name string, a ...uintptr) uintptr { r, _, _ := user32.NewProc(name).Call(a...); return r }
 
-func registerProgressClass() *uint16 {
-	name := u16("CDRtoAffinityProgress")
+func registerClass(class string, proc func(hwnd, msg, wp, lp uintptr) uintptr) *uint16 {
+	name := u16(class)
 	self, _, _ := kernel32.NewProc("GetModuleHandleW").Call(0)
 	type wndClassEx struct {
 		size, style                        uint32
@@ -47,7 +50,7 @@ func registerProgressClass() *uint16 {
 		menu, class                        *uint16
 		iconSm                             uintptr
 	}
-	c := &wndClassEx{proc: syscall.NewCallback(progressProc), instance: self, class: name}
+	c := &wndClassEx{proc: syscall.NewCallback(proc), instance: self, class: name}
 	c.size = uint32(unsafe.Sizeof(*c))
 	c.icon = user("LoadIconW", self, iconApp)
 	c.cursor = user("LoadCursorW", 0, 32512)

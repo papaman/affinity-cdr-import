@@ -29,6 +29,7 @@ type Document struct {
 	Title    string
 	Pages    []*Page
 	Warnings []string // plain-language notes on things that could not be converted exactly
+	Report   Report   // what to check afterwards
 }
 
 type Page struct {

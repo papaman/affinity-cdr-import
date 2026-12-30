@@ -28,6 +28,7 @@ type fillStyle struct {
 	grad   gradient
 	pat    pattern
 	bad    bool // could not be decoded fully
+	odd    bool // newer files only: the record is not like those of 2024
 }
 
 type gradient struct {
@@ -67,6 +68,7 @@ type lineStyle struct {
 	dash           []float64 // in line widths
 	arrow          [2]uint32
 	bad            bool
+	odd            bool // as for fills
 }
 
 func (l *lineStyle) visible() bool { return l != nil && l.typ&1 == 0 && l.typ&6 != 0 }
@@ -128,7 +130,7 @@ func parseFillBody(b []byte, pal map[int]paletteEntry) (fs fillStyle) {
 		fs.bad = true
 		return fs
 	}
-	r = newRd(body)
+	r = newRd(skipNew(body))
 	ok := true
 	switch fs.typ {
 	case 1:
@@ -230,14 +232,14 @@ func parseOutline(b []byte, pal map[int]paletteEntry) (id uint32, ls *lineStyle)
 		return 0, ls
 	}
 	id = le32(b)
-	named := false
+	named, known := false, false
 	r := newRd(b[4:])
 	for r.left() >= 8 {
 		tag, n := r.u32(), r.u32()
 		if int64(n) > int64(r.left()) {
 			n = uint32(r.left())
 		}
-		d := newRd(r.take(int(n)))
+		d := newRd(skipNew(r.take(int(n))))
 		switch tag {
 		case 1:
 			ls.typ, ls.cap, ls.join = int(d.u16()), int(d.u16()), int(d.u16())
@@ -251,7 +253,7 @@ func parseOutline(b []byte, pal map[int]paletteEntry) (id uint32, ls *lineStyle)
 			ls.bad = d.bad
 			if !named {
 				if c, ok := modelColor(m, v); ok {
-					ls.color = c
+					ls.color, known = c, true
 				}
 			}
 			d.skip(14)
@@ -269,14 +271,21 @@ func parseOutline(b []byte, pal map[int]paletteEntry) (id uint32, ls *lineStyle)
 				ls.arrow = [2]uint32{a, e}
 			}
 		case 2:
-			if c, ok := readColorList(d, 0).color(pal); ok {
+			l := readColorList(d, 0)
+			// a spot colour with its true name counts even when the colour to show for it is missing
+			if c, ok := l.color(pal); ok || l.name != "" {
 				ls.color, named = c, true
+			} else if c.Kind == scene.Spot && !known {
+				ls.color = c
 			}
 		case 3:
 			if v := float64(d.i32()) / 1e6; !d.bad {
 				ls.miter = v
 			}
 		}
+	}
+	if !named && !known && ls.visible() {
+		ls.bad = true
 	}
 	return id, ls
 }
@@ -360,6 +369,12 @@ type jsonStyle struct {
 	Outline jsonOutline `json:"outline"`
 	Parent  jstr        `json:"parent"`
 	Based   jstr        `json:"basedOn"`
+	// Not inherited: objects without a transparency of their own have none, also when the default
+	// style of the drawing has one.
+	Transparency *jsonTransparency `json:"transparency"`
+
+	// set in the object itself, not taken from a style sheet
+	ownFill, ownLine, ownFillColor, ownLineColor bool
 }
 
 // inherit fills what is not set from another style.
@@ -376,6 +391,17 @@ func (s *jsonStyle) inherit(o *jsonStyle) {
 	f.Angle.or(g.Angle)
 	f.Kind.or(g.Kind)
 	f.Rate.or(g.Rate)
+	f.XOff.or(g.XOff)
+	f.YOff.or(g.YOff)
+	f.XScale.or(g.XScale)
+	f.YScale.or(g.YScale)
+	f.Skew.or(g.Skew)
+	f.Spread.or(g.Spread)
+	if len(f.Stops) == 0 {
+		f.Stops = g.Stops
+	}
+	f.PrimAlpha.or(g.PrimAlpha)
+	f.SecondAlph.or(g.SecondAlph)
 	a, b := &s.Outline, &o.Outline
 	a.Type.or(b.Type)
 	a.Color.or(b.Color)
@@ -471,7 +497,7 @@ func (o *jsonOutline) style() *lineStyle {
 	if c, ok := parseColorString(string(o.Color)); ok {
 		ls.color = c
 	} else {
-		ls.bad = true
+		ls.bad = ls.visible()
 	}
 	return ls
 }
@@ -481,13 +507,13 @@ func parseStyleSheet(b []byte) map[string]*jsonStyle {
 	var x struct {
 		Style map[string]json.RawMessage `json:"style"`
 	}
-	if json.Unmarshal(b, &x) != nil {
+	if !usable(json.Unmarshal(b, &x)) {
 		return nil
 	}
 	out := map[string]*jsonStyle{}
 	for k, raw := range x.Style {
 		s := &jsonStyle{}
-		if json.Unmarshal(raw, s) == nil {
+		if usable(json.Unmarshal(raw, s)) {
 			out[k] = s
 		}
 	}

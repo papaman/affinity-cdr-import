@@ -64,13 +64,23 @@ var (
 	// more tiles, or 0, give a PDF tiling pattern.
 	TileImages = 300
 
+	// ClipForm puts the content of a PowerClip in one Form directly inside its clipping path. When
+	// false, the objects stand inside the clipping path one by one.
+	ClipForm = true
+
+	// UnitForm puts a transparent object with fill and outline in a Form that carries the
+	// transparency. When false, it is one fill-and-stroke object with that opacity, and many
+	// programs show the fill through the inner half of the outline.
+	UnitForm = true
+
 	Kerning    = true // pair kerning in live text
 	SubsetTag  = true // "ABCDEF+" in front of the names of subset fonts
 	Subset     = true // embed only the used glyphs
 	ConicSteps = 90   // colour steps from start to end of a conical gradient
 )
 
-// Write writes the document. It adds notes to doc.Warnings.
+// Write writes the document. It adds notes to doc.Warnings, sets Report.Fonts and adds the outlines of
+// text to the lengths in Report.Spots.
 func Write(out io.Writer, doc *scene.Document, fs fonts.Source) error {
 	// With gigabytes of pixels in memory, the default setting lets the garbage grow to the same size.
 	defer debug.SetGCPercent(debug.SetGCPercent(25))
@@ -78,6 +88,7 @@ func Write(out io.Writer, doc *scene.Document, fs fonts.Source) error {
 		interned: map[string]string{}, images: map[*scene.ImageData]string{}, spots: map[string]string{},
 		fonts: map[*fonts.Font]*pdfFont{}, found: map[findKey]*foundFont{}, warned: map[string]bool{}}
 	w.write()
+	doc.Report.Fonts = w.fontUses()
 	if w.err == nil {
 		w.err = w.out.Flush()
 	}
@@ -99,6 +110,7 @@ type writer struct {
 	fonts    map[*fonts.Font]*pdfFont
 	fontList []*pdfFont
 	found    map[findKey]*foundFont
+	used     []*foundFont // fonts of visible text, in document order
 	warned   map[string]bool
 	zpool    []*zlib.Writer
 }
@@ -449,8 +461,13 @@ var blendModes = map[string]bool{"Multiply": true, "Screen": true, "Overlay": tr
 	"Lighten": true, "ColorDodge": true, "ColorBurn": true, "HardLight": true, "SoftLight": true,
 	"Difference": true, "Exclusion": true, "Hue": true, "Saturation": true, "Color": true, "Luminosity": true}
 
+// everything is a box around all objects of the document.
+func (w *writer) everything() scene.Rect {
+	return scene.Rect{X0: -w.extent, Y0: -w.extent, X1: w.extent, Y1: w.extent}
+}
+
 // form writes a Form XObject. group is "" or the content of its Group dictionary.
-func (w *writer) form(group string, draw func(*content)) (id int) {
+func (w *writer) form(group string, b scene.Rect, draw func(*content)) (id int) {
 	c := w.newContent()
 	draw(c)
 	data := c.finish()
@@ -458,8 +475,7 @@ func (w *writer) form(group string, draw func(*content)) (id int) {
 	if group != "" {
 		group = "/Group<<" + group + ">>"
 	}
-	e := num(w.extent)
-	w.stream(id, fmt.Sprintf("/Type/XObject/Subtype/Form/BBox[-%s -%s %s %s]%s/Resources%s/Filter/FlateDecode", e, e, e, e, group, c.resources()), data)
+	w.stream(id, fmt.Sprintf("/Type/XObject/Subtype/Form/BBox[%s]%s/Resources%s/Filter/FlateDecode", nums(3, b.X0, b.Y0, b.X1, b.Y1), group, c.resources()), data)
 	return id
 }
 
@@ -469,7 +485,7 @@ func (c *content) group(g gsKey, draw func(*content)) {
 	if g != (gsKey{}) {
 		attr = "/S/Transparency"
 	}
-	id := c.w.form(attr, draw)
+	id := c.w.form(attr, c.w.everything(), draw)
 	n := "X" + strconv.Itoa(id)
 	c.use("XObject", n, ref(id))
 	c.gs(g)
@@ -500,15 +516,26 @@ func (c *content) groupNode(g *scene.Group) {
 		c.group(k, func(s *content) { s.nodes(g.Children) })
 		return
 	}
+	if b := area(g.Clip); !(b.X1-b.X0 > 1e-3 && b.Y1-b.Y0 > 1e-3) {
+		c.w.warn("The frame of a PowerClip is empty. What is inside cannot be seen and was left out.")
+		return
+	}
+	inner, ok := g.Children[0].(*scene.Group)
+	grouped := ok && len(g.Children) == 1 && inner.Clip == nil // is a Form already
 	c.gs(gsKey{})
 	c.push()
 	c.clip(g.Clip)
-	if k != (gsKey{}) {
+	if k != (gsKey{}) || ClipForm && !grouped {
 		c.group(k, func(s *content) { s.nodes(g.Children) })
 	} else {
 		c.nodes(g.Children)
 	}
 	c.pop()
+}
+
+// area returns the box around a path.
+func area(d *scene.PathData) scene.Rect {
+	return scene.Bounds([]scene.Node{&scene.Path{Data: *d, Fill: &scene.Fill{}}})
 }
 
 // extent returns the half size of a square around the origin that holds all objects.

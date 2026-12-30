@@ -55,14 +55,16 @@ type builder struct {
 	w, h    float64
 	page    scene.Matrix       // file coordinates in points to page space
 	masters map[string][]chunk // objects of the master layers, by the GUID of the layer
+	placed  map[string]bool    // master layers that a page uses
 
 	notes     []string // in order of appearance
 	noteCount map[string]int
 
-	clips    map[uint32][]chunk // PowerClip contents by id, nil until needed
-	clipUsed map[uint32]bool    // ids that a frame refers to
-	clipOpen map[uint32]bool    // contents that are being built
-	root     []chunk
+	clip    clips // PowerClips
+	root    []chunk
+	desktop map[*scene.Layer]bool // left out when nothing is on it
+
+	newer newer // checks for files of CorelDRAW 2025 and later
 }
 
 // picture is a bitmap that is used in the drawing. Its data is loaded at the end, in the order
@@ -78,8 +80,8 @@ func newBuilder(c *container) *builder {
 		c: c, doc: &scene.Document{},
 		fills: map[uint32]*fillStyle{}, lines: map[uint32]*lineStyle{},
 		arrows: map[uint32][]scene.Seg{}, twoCol: map[uint32]twoColour{}, images: map[uint32]*picture{},
-		parsed: map[string]*jsonStyle{}, masters: map[string][]chunk{},
-		noteCount: map[string]int{}, clipOpen: map[uint32]bool{},
+		parsed: map[string]*jsonStyle{}, masters: map[string][]chunk{}, placed: map[string]bool{},
+		noteCount: map[string]int{}, desktop: map[*scene.Layer]bool{},
 	}
 }
 
@@ -95,7 +97,7 @@ func (b *builder) note(s string) {
 
 func (b *builder) run() error {
 	b.root = splitChunks(b.c.root)
-	if b.c.rootErr != nil {
+	if b.c.rootErr != nil || len(b.c.root) >= 8 && int64(le32(b.c.root[4:])) > int64(len(b.c.root)-8) {
 		b.note("The file is damaged: a part of the drawing is missing.")
 	}
 	top := chunk{}
@@ -114,6 +116,9 @@ func (b *builder) run() error {
 			b.version = int(d[0]) | int(d[1])<<8
 		}
 	}
+	if b.version >= minVersion {
+		b.doc.Report.SavedBy = "CorelDRAW " + versionName(b.version)
+	}
 	switch {
 	case b.version == 0:
 		b.note("The version of the file could not be read.")
@@ -123,6 +128,12 @@ func (b *builder) run() error {
 		b.note("This file was saved by CorelDRAW " + versionName(b.version) + ". It is older than version 2024; please check the result carefully, or save it as version 2024.")
 	case b.version > maxVersion:
 		b.note("This file was saved by a newer CorelDRAW than this program knows (" + versionName(b.version) + "); please check the result carefully.")
+	case b.isNewer():
+		b.note("This file was saved by CorelDRAW " + versionName(b.version) + ". Files of this version have not been tested with real drawings yet; please compare the result with the original.")
+	}
+	if b.isNewer() {
+		b.c.newer = true
+		b.newer.scan(b.root)
 	}
 	b.palette = parseDocPalette(b.c.optional("color/docPalette.xml"))
 	b.sheet = parseStyleSheet(b.c.optional("styles/document.cdss"))
@@ -147,13 +158,24 @@ func (b *builder) run() error {
 	if len(pages) == 0 {
 		return fmt.Errorf("the file has no pages that can be read")
 	}
+	b.c.pages = int64(len(pages))
 	for _, k := range pages {
 		b.readPage(k)
 	}
 	if len(b.doc.Pages) == 0 {
 		return fmt.Errorf("the file has no pages that can be read")
 	}
+	b.placeClips()
+	for guid, l := range b.masters {
+		if guid != "" && !b.placed[guid] && holdsObjects(l) {
+			b.note(lostMaster)
+		}
+	}
 	b.loadPictures()
+	b.note(b.newer.report())
+	if b.c.damaged() {
+		b.note("The file is damaged: a part of the drawing may be missing or wrong.")
+	}
 	b.finish()
 	return nil
 }
@@ -172,6 +194,12 @@ func versionName(v int) string {
 		return "X7"
 	case 18:
 		return "X8"
+	}
+	if v > maxVersion {
+		return "version " + fmt.Sprint(v/100)
+	}
+	if v/100 == 24 && v >= 2430 {
+		return "2023"
 	}
 	if v >= 1900 {
 		return fmt.Sprint(1998 + v/100 + b2i(v/100 >= 25)) // 19 = 2017 ... 25 = 2024
@@ -230,6 +258,9 @@ func (b *builder) record(k chunk) {
 		b.note("The file is damaged: a colour, outline or setting could not be read.")
 		return
 	}
+	if b.isNewer() {
+		d = b.newer.record(k.id, d)
+	}
 	switch k.id {
 	case "mcfg":
 		r := newRd(d)
@@ -240,9 +271,11 @@ func (b *builder) record(k chunk) {
 		}
 	case "fild":
 		id, f := parseFill(d, b.palette)
+		f.odd = b.isNewer() && oddFill(d, f)
 		b.fills[id] = f
 	case "outl":
 		id, l := parseOutline(d, b.palette)
+		l.odd = b.isNewer() && oddLine(d, l)
 		b.lines[id] = l
 	case "arrw":
 		if id, a, ok := readArrow(d); ok {
@@ -276,7 +309,7 @@ func parseLoda(d []byte) (o object, ok bool) {
 		d = d[:length]
 	}
 	size := int64(len(d))
-	if int64(n)*4 > size || int64(args)+int64(n)*4 > size || int64(types)+int64(n)*4 > size {
+	if n > 4096 || int64(n)*4 > size || int64(args)+int64(n)*4 > size || int64(types)+int64(n)*4 > size {
 		return o, false
 	}
 	off := make([]uint32, n)
@@ -317,7 +350,7 @@ func parseTransform(d []byte) (m scene.Matrix, ok, odd bool) {
 		if s > len(d) {
 			return m, false, odd
 		}
-		a := newRd(d[s:])
+		a := newRd(skipNewEntries(d[s:]))
 		a.skip(8)
 		if a.u16() != 8 {
 			odd = true
@@ -368,6 +401,7 @@ func (b *builder) readPage(k chunk) {
 		}
 	}
 	b.page = scene.Matrix{A: 1, D: 1, E: w / 2, F: h / 2}
+	b.startClipPage()
 	master := flags&flagMaster != 0
 	p := &scene.Page{Name: name, Width: w, Height: h}
 	for _, g := range parts {
@@ -377,7 +411,7 @@ func (b *builder) readPage(k chunk) {
 		for _, l := range g.children() {
 			if l.id != "layr" || !l.list {
 				if l.list {
-					b.note(chunkNote(l.id))
+					b.unknownList(l)
 				}
 				continue
 			}
@@ -386,11 +420,16 @@ func (b *builder) readPage(k chunk) {
 				continue
 			}
 			if master {
-				b.masters[guid] = l.children()
+				if b.masters[guid] = l.children(); guid == "" && holdsObjects(l.children()) {
+					b.note(lostMaster)
+				}
 				continue
 			}
-			if kind == 17 && len(layer.Children) == 0 {
-				continue
+			if kind == 17 {
+				if len(layer.Children) == 0 {
+					continue
+				}
+				b.desktop[layer] = true
 			}
 			p.Layers = append(p.Layers, layer)
 		}
@@ -424,6 +463,9 @@ func (b *builder) loda(cs []chunk) (object, bool) {
 	d, err := b.c.data(k)
 	if err != nil {
 		return object{}, false
+	}
+	if b.isNewer() {
+		return b.newer.loda(d)
 	}
 	return parseLoda(d)
 }
@@ -460,7 +502,8 @@ func (b *builder) readLayer(k chunk, master bool) (l *scene.Layer, guid string, 
 	if master {
 		return l, guid, kind // drawn on every page
 	}
-	if flags&flagMaster != 0 {
+	if flags&flagMaster != 0 && guid != "" {
+		b.placed[guid] = true
 		l.Children = b.nodes(b.masters[guid], 0)
 	}
 	l.Children = append(l.Children, b.nodes(parts, 0)...)
@@ -483,19 +526,24 @@ func (b *builder) nodes(cs []chunk, depth int) []scene.Node {
 		}
 		switch k.id {
 		case "obj ":
+			if at, ok := b.clipContent(k, nil); ok {
+				out = append(out, at)
+				continue
+			}
 			out = append(out, b.safeObject(k)...)
 		case "grp ", "lnkg":
 			b.note(chunkNote(k.id))
 			parts := k.children()
-			if id, ok := b.spread(parts); ok && b.isClipContent(id) {
-				continue // drawn with its frame
+			if at, ok := b.clipContent(k, parts); ok {
+				out = append(out, at) // drawn with its frame
+				continue
 			}
 			if g := b.group(parts, depth); g != nil {
 				out = append(out, g)
 			}
 		case "npps", "trfl":
 		default:
-			b.note(chunkNote(k.id))
+			b.unknownList(k)
 		}
 	}
 	return out
@@ -503,22 +551,21 @@ func (b *builder) nodes(cs []chunk, depth int) []scene.Node {
 
 func (b *builder) group(parts []chunk, depth int) scene.Node {
 	g := &scene.Group{Opacity: 1}
+	var clip uint32
+	t := transparency{Opacity: 1}
 	if c, ok := find(parts, "lgob"); ok {
 		if o, ok := b.loda(c.children()); ok {
+			clip = clipID(o.args)
 			g.Name = o.name()
 			b.note(collectEffects(o.args).Note)
-			if a := o.args[0x1f40]; a != nil {
-				t := decodeTransparency(a, nil)
-				g.Opacity, g.Blend = t.Opacity, t.Blend
-				b.note(t.Note)
-			}
+			t = b.transparencyOf(o, b.objectStyle(o).transparency, emptyBox(), scene.Identity)
 		}
 	}
-	g.Children = b.nodes(parts, depth+1)
+	g.Children = b.looseClip(b.nodes(parts, depth+1), clip)
 	if len(g.Children) == 0 {
 		return nil
 	}
-	return g
+	return b.blendNodes(g.Name, []scene.Node{g}, t)
 }
 
 func (b *builder) safeObject(k chunk) (out []scene.Node) {
@@ -528,7 +575,11 @@ func (b *builder) safeObject(k chunk) (out []scene.Node) {
 			out = nil
 		}
 	}()
-	return b.object(k)
+	if out = b.clipObject(k); !possible(out) {
+		b.note("The position or size of an object is impossible; the object is missing.")
+		return nil
+	}
+	return out
 }
 
 const damagedObject = "The data of an object could not be read; the object is missing or incomplete."
@@ -545,6 +596,7 @@ func (b *builder) object(k chunk) []scene.Node {
 		b.note(damagedObject)
 		return nil
 	}
+	b.clip.frame = clipID(o.args)
 	skip, note := objectNote(o.kind)
 	b.note(note)
 	if skip {
@@ -598,14 +650,17 @@ func (b *builder) object(k chunk) []scene.Node {
 			for _, q := range c.children() {
 				if q.id == "ppdt" {
 					d, err := b.c.data(q)
+					if b.isNewer() {
+						d = b.newer.spline(d)
+					}
 					good = err == nil && readSpline(d, local) && good
 				}
 			}
 		}
 	case 4, 6:
-		return b.text(o, parts, m, name)
+		return b.text(o, parts, st, m, name)
 	case 5:
-		return b.bitmap(o, geom, st, m, name)
+		return b.clipPicture(b.bitmap(o, geom, st, m, name), le32(geom[min(48, len(geom)):]), fx.ClipID)
 	default:
 		return nil
 	}
@@ -614,6 +669,9 @@ func (b *builder) object(k chunk) []scene.Node {
 	}
 	if len(local.segs) == 0 {
 		return nil
+	}
+	if b.isNewer() {
+		b.checkBox(parts, transformSegs(local.segs, m))
 	}
 	return b.shape(o, inner, local.segs, st, m, name, fx)
 }
@@ -625,6 +683,7 @@ type style struct {
 	overFill, overOut bool
 	nonZero           bool
 	justify           int
+	transparency      *jsonTransparency // of the object itself, nil = none
 }
 
 func (b *builder) objectStyle(o object) style {
@@ -633,17 +692,23 @@ func (b *builder) objectStyle(o object) style {
 	if a := o.args[0xc9]; len(a) >= 8 {
 		n := min(int64(le32(a[4:])), int64(len(a)-8))
 		text := string(a[8 : 8+n])
-		if have := b.parsed[text]; have != nil {
+		if b.isNewer() {
+			text = styleText(a)
+		}
+		key := string(o.args[0xc8]) + "\x00\x00" + text // the same text can lie over different styles
+		if have := b.parsed[key]; have != nil {
 			js = have
 		} else {
-			if json.Unmarshal([]byte(text), js) != nil {
+			if !usable(json.Unmarshal([]byte(text), js)) {
 				js = &jsonStyle{}
 			}
+			js.ownFill, js.ownLine = js.Fill.Type != "", js.Outline.Width != ""
+			js.ownFillColor, js.ownLineColor = js.Fill.Primary != "", js.Outline.Color != ""
 			js.inherit(b.sheetStyle(string(js.Parent)))
 			js.inherit(b.sheetStyle(string(js.Based)))
 			js.inherit(b.sheetStyle(utf16z(o.args[0xc8])))
 			js.inherit(b.sheet["~graphic~"])
-			b.parsed[text] = js
+			b.parsed[key] = js
 		}
 	} else {
 		js.inherit(b.sheetStyle(utf16z(o.args[0xc8])))
@@ -657,6 +722,9 @@ func (b *builder) objectStyle(o object) style {
 			s.fill = f
 		}
 	}
+	if s.fill == nil && o.u32(0x14) != 0 {
+		b.note("The fill of an object is not in the file; the object has no fill.")
+	}
 	if id := o.u32(0x0a); id != 0 {
 		s.line = b.lines[id]
 	}
@@ -665,9 +733,18 @@ func (b *builder) objectStyle(o object) style {
 			s.line = l
 		}
 	}
+	if b.isNewer() {
+		b.newer.compare(&s, js)
+	}
+	if s.line == nil && o.u32(0x0a) != 0 {
+		b.note("The outline of an object is not in the file; the object has no outline.")
+	}
 	s.overFill = js.Fill.Overprint == "1"
 	s.overOut = js.Outline.Overprint == "1"
 	s.nonZero = js.Fill.Winding == "1" || o.u32(0x36b1) != 0
+	if js.Transparency.set() {
+		s.transparency = js.Transparency
+	}
 	s.justify = int(js.Outline.Justification.num())
 	return s
 }
@@ -699,6 +776,9 @@ func scaleOf(m scene.Matrix) float64 {
 }
 
 func (b *builder) stroke(l *lineStyle, page []scene.Seg, m scene.Matrix) *scene.Stroke {
+	if l != nil && l.bad {
+		b.note("An outline could not be read exactly; please check its width and colour.")
+	}
 	if !l.visible() {
 		return nil
 	}
@@ -781,21 +861,22 @@ func (b *builder) shape(o object, inner []chunk, segs []scene.Seg, st style, m s
 			b.note("An outline that lies only inside or outside of its shape is centred on the edge instead.")
 		}
 	}
-	if a := o.args[0x1f40]; a != nil {
-		t := decodeTransparency(a, func(id uint32) *scene.Fill { return b.fill(b.fills[id], lb, ft, m) })
-		b.note(t.Note)
-		p.Opacity, p.Blend = t.Opacity, t.Blend
-		if t.Gradient != nil {
-			b.applyGradientOpacity(p, t.Gradient)
-		}
-	}
+	tb := lb
 	if fx.ClipContainer {
-		if n := b.powerClip(p, fx.ClipID); n != nil {
+		tb = emptyBox() // frame and contents fade together
+	}
+	t := b.transparencyOf(o, st.transparency, tb, m)
+	b.fadePath(p, &t)
+	if fx.ClipContainer {
+		if n := b.powerClip(p, fx.ClipID, t); n != nil {
 			return n
 		}
 	}
 	if p.Fill == nil {
-		return []scene.Node{p}
+		if p.Stroke == nil {
+			return []scene.Node{p}
+		}
+		return b.combine(name, nil, p, spotLine(p), false, t)
 	}
 	// CorelDRAW fills only the closed parts of a curve.
 	var only []scene.Seg
@@ -807,45 +888,26 @@ func (b *builder) shape(o object, inner []chunk, segs []scene.Seg, st style, m s
 			open = true
 		}
 	}
-	if !open {
+	if !open && (t.none() || p.Stroke != nil && t.Target == targetBoth && !(spotLine(p) && t.Opacity < 1)) {
+		p.Opacity, p.Blend = t.Opacity, t.Blend
 		return []scene.Node{p}
 	}
 	f := *p
 	f.Data.Segs = only
 	f.Stroke = nil
 	if p.Stroke == nil {
-		return []scene.Node{&f}
+		return b.combine(name, []scene.Node{&f}, nil, false, false, t)
 	}
 	line := *p
 	line.Fill = nil
 	line.StrokeBehind = false
+	if !t.none() {
+		return b.combine(name, []scene.Node{&f}, &line, spotLine(p), p.StrokeBehind, t)
+	}
 	if p.StrokeBehind {
 		return []scene.Node{&line, &f}
 	}
 	return []scene.Node{&f, &line}
-}
-
-// applyGradientOpacity gives a path the opacities of a gradient.
-func (b *builder) applyGradientOpacity(p *scene.Path, g *scene.Fill) {
-	avg := 0.0
-	for _, s := range g.Stops {
-		avg += s.Opacity / float64(len(g.Stops))
-	}
-	if p.Fill != nil && p.Fill.Kind == scene.Solid {
-		f := *g
-		f.Color = p.Fill.Color
-		f.Stops = append([]scene.Stop(nil), g.Stops...)
-		for i := range f.Stops {
-			f.Stops[i].Color = p.Fill.Color
-		}
-		p.Fill = &f
-		if p.Stroke != nil {
-			b.note("A gradient transparency is used for the fill only, not for the outline.")
-		}
-		return
-	}
-	p.Opacity *= avg
-	b.note("A gradient transparency is converted to an even one.")
 }
 
 // fill places a fill on an object. lb: box of the object before its transform m.
@@ -864,8 +926,10 @@ func (b *builder) fill(f *fillStyle, lb box, ft, m scene.Matrix) *scene.Fill {
 		if len(f.grad.stops) < 2 || lb.empty() {
 			return solid
 		}
-		if g := b.gradient(&f.grad, lb, ft.Then(m)); g != nil {
+		if g := b.gradient(&f.grad, lb, ft.Then(m)); g != nil && within(farFill, g.P0, g.P1) {
 			return g
+		} else if g != nil {
+			b.note("A fill could not be read exactly; please check its colour.")
 		}
 		return solid
 	case 7, 8:
@@ -1026,9 +1090,10 @@ func mix(a, b scene.Color) scene.Color {
 	return c
 }
 
-func (b *builder) text(o object, parts []chunk, m scene.Matrix, name string) []scene.Node {
+func (b *builder) text(o object, parts []chunk, st style, m scene.Matrix, name string) []scene.Node {
 	k, ok := find(parts, "txsm")
 	if !ok {
+		b.note("A text could not be read and is missing.")
 		return nil
 	}
 	d, err := b.c.data(k)
@@ -1036,7 +1101,7 @@ func (b *builder) text(o object, parts []chunk, m scene.Matrix, name string) []s
 		b.note(damagedObject)
 		return nil
 	}
-	t, err := parseText(d)
+	t, err := b.readText(d)
 	if err != nil || t == nil {
 		b.note("A text could not be read and is missing.")
 		return nil
@@ -1047,6 +1112,11 @@ func (b *builder) text(o object, parts []chunk, m scene.Matrix, name string) []s
 		r.skip(4)
 		w, h = float64(r.i32())*unit, float64(r.i32())*unit
 	}
+	var line *scene.Stroke
+	if o.u32(0x0a) != 0 && st.line.visible() {
+		line = b.stroke(st.line, nil, m)
+	}
+	behind := t.objectLine(line, line != nil && st.line.typ&0x10 != 0, scaleOf(m))
 	s := t.toScene(o.kind == 6, w, h, m)
 	if s == nil {
 		return nil
@@ -1055,12 +1125,7 @@ func (b *builder) text(o object, parts []chunk, m scene.Matrix, name string) []s
 		b.note(n)
 	}
 	s.Name, s.Opacity = name, 1
-	if a := o.args[0x1f40]; a != nil {
-		tr := decodeTransparency(a, nil)
-		b.note(tr.Note)
-		s.Opacity, s.Blend = tr.Opacity, tr.Blend
-	}
-	return []scene.Node{s}
+	return b.fadeText(s, behind, b.transparencyOf(o, st.transparency, emptyBox(), m))
 }
 
 func (b *builder) picture(id uint32) *picture {
@@ -1087,6 +1152,9 @@ func (b *builder) bitmap(o object, geom []byte, st style, m scene.Matrix, name s
 	crop := nodesToPath(pts, types).segs
 	x1, x2 = math.Min(x1, x2), math.Max(x1, x2)
 	y1, y2 = math.Min(y1, y2), math.Max(y1, y2)
+	if r.bad || x2-x1 <= 0 || y2-y1 <= 0 {
+		b.note(damagedObject)
+	}
 	if x2-x1 <= 0 || y2-y1 <= 0 {
 		return nil
 	}
@@ -1104,11 +1172,7 @@ func (b *builder) bitmap(o object, geom []byte, st style, m scene.Matrix, name s
 		p.close()
 		crop = p.segs
 	}
-	if a := o.args[0x1f40]; a != nil {
-		t := decodeTransparency(a, nil)
-		b.note(t.Note)
-		img.Opacity, img.Blend = t.Opacity, t.Blend
-	}
+	t := b.transparencyOf(o, st.transparency, box{x1, y1, x2, y2}, m)
 	frame := transformSegs(crop, m)
 	pic := b.picture(id)
 	img.Data = pic.data
@@ -1118,12 +1182,21 @@ func (b *builder) bitmap(o object, geom []byte, st style, m scene.Matrix, name s
 	pic.fixup = append(pic.fixup, func(ok, mono bool) {
 		if !ok {
 			g.Children = nil
-			return
 		}
-		if !mono {
-			if line != nil {
-				g.Children = append(g.Children, &scene.Path{Name: name, Data: scene.PathData{Segs: frame}, Stroke: line, Opacity: 1})
+		t := t
+		if !ok {
+			t.Gradient = nil
+		}
+		if !ok || !mono {
+			if ok {
+				b.fadeImage(img, &t)
 			}
+			if line == nil {
+				g.Children = b.combine(name, g.Children, nil, false, false, t)
+				return
+			}
+			edge := &scene.Path{Name: name, Data: scene.PathData{Segs: frame}, Stroke: line, Opacity: 1}
+			g.Children = b.combine(name, g.Children, edge, spotLine(edge), false, t)
 			return
 		}
 		// a black and white picture: black in the outline colour, white in the fill colour
@@ -1132,17 +1205,24 @@ func (b *builder) bitmap(o object, geom []byte, st style, m scene.Matrix, name s
 			ink = line.Color
 		}
 		img.Data = pic.stencil(ink)
+		b.fadeImage(img, &t)
+		var paper []scene.Node
 		if st.fill != nil && st.fill.typ != 0 {
-			back := &scene.Path{Name: name, Data: scene.PathData{Segs: frame}, Opacity: img.Opacity, Blend: img.Blend}
+			back := &scene.Path{Name: name, Data: scene.PathData{Segs: frame}, Opacity: 1}
 			back.Fill = &scene.Fill{Kind: scene.Solid, Color: st.fill.c1}
-			g.Children = append([]scene.Node{back}, g.Children...)
+			paper = append(paper, back)
 		}
+		g.Children = b.combine(name, paper, img, false, false, t)
 	})
-	return []scene.Node{holder{g}}
+	return []scene.Node{holder{g, line, &t}}
 }
 
 // holder is a group for the parts of one picture. flatten removes it when one part is left.
-type holder struct{ *scene.Group }
+type holder struct {
+	*scene.Group
+	line *scene.Stroke // the outline, which is added when the picture is loaded
+	fade *transparency // applied when the picture is loaded
+}
 
 // stencil gives the black and white picture in one ink colour. Pictures of the same colour are shared.
 func (p *picture) stencil(ink scene.Color) *scene.ImageData {
@@ -1221,6 +1301,7 @@ func (b *builder) loadPictures() {
 		for _, l := range p.Layers {
 			l.Children = flatten(l.Children)
 		}
+		p.Layers = slices.DeleteFunc(p.Layers, func(l *scene.Layer) bool { return b.desktop[l] && len(l.Children) == 0 })
 	}
 }
 
@@ -1231,10 +1312,7 @@ func (b *builder) pictureID(k chunk) (uint32, error) {
 		d, err := b.c.data(k)
 		return le32(d), err
 	}
-	if s >= len(b.c.streams) || b.c.streams[s] == nil {
-		return 0, fmt.Errorf("data stream %d is missing", s)
-	}
-	d, err := b.c.streams[s].read(off, min(n, 4))
+	d, err := b.c.read(s, off, min(n, 4))
 	return le32(d), err
 }
 
@@ -1245,7 +1323,7 @@ func (b *builder) pictureData(k chunk) ([]byte, error) {
 		d, err := b.c.data(k)
 		return d[min(4, len(d)):], err
 	}
-	return b.c.streams[s].read(off+4, n-4)
+	return b.c.read(s, off+4, n-4)
 }
 
 // flatten removes the helper groups of pictures that hold just one object, or none.
@@ -1268,88 +1346,4 @@ func flatten(in []scene.Node) []scene.Node {
 		}
 	}
 	return out
-}
-
-// spread reads the "spnd" number of an object or group.
-func (b *builder) spread(parts []chunk) (uint32, bool) {
-	k, ok := find(parts, "spnd")
-	if !ok {
-		return 0, false
-	}
-	d, err := b.c.data(k)
-	return le32(d), err == nil && len(d) >= 4
-}
-
-// findClips looks through the whole file for PowerClip frames and the lists they refer to.
-func (b *builder) findClips() {
-	if b.clips != nil {
-		return
-	}
-	b.clips, b.clipUsed = map[uint32][]chunk{}, map[uint32]bool{}
-	var walk func(cs []chunk, depth int)
-	walk = func(cs []chunk, depth int) {
-		if depth > maxDepth {
-			return
-		}
-		for _, k := range cs {
-			switch {
-			case !k.list || k.id == "stlt" || k.id == "trfl":
-			case k.id == "lgob":
-				if o, ok := b.loda(k.children()); ok {
-					if fx := collectEffects(o.args); fx.ClipContainer {
-						b.clipUsed[fx.ClipID] = true
-					}
-				}
-			default:
-				parts := k.children()
-				if k.id != "obj " {
-					if id, ok := b.spread(parts); ok {
-						b.clips[id] = parts
-					}
-				}
-				walk(parts, depth+1)
-			}
-		}
-	}
-	walk(b.root, 0)
-}
-
-func (b *builder) isClipContent(id uint32) bool {
-	b.findClips()
-	return b.clipUsed[id]
-}
-
-// powerClip builds a frame with its contents, nil when the contents are not found.
-func (b *builder) powerClip(p *scene.Path, id uint32) []scene.Node {
-	b.findClips()
-	parts, ok := b.clips[id]
-	if !ok || b.clipOpen[id] {
-		b.note("The contents of a PowerClip were not found; the frame is empty.")
-		return nil
-	}
-	b.clipOpen[id] = true
-	defer delete(b.clipOpen, id)
-	in := &scene.Group{Opacity: 1, Clip: &scene.PathData{Segs: p.Data.Segs, NonZero: p.Data.NonZero}}
-	in.Children = b.nodes(parts, 1)
-	if len(in.Children) == 0 {
-		return nil
-	}
-	b.note("A PowerClip is converted to a clipped group; please check it.")
-	if p.Fill == nil && p.Stroke == nil {
-		in.Name, in.Opacity, in.Blend = p.Name, p.Opacity, p.Blend
-		return []scene.Node{in}
-	}
-	g := &scene.Group{Name: p.Name, Opacity: p.Opacity, Blend: p.Blend}
-	if p.Fill != nil {
-		f := *p
-		f.Stroke, f.Opacity, f.Blend = nil, 1, ""
-		g.Children = append(g.Children, &f)
-	}
-	g.Children = append(g.Children, in)
-	if p.Stroke != nil {
-		l := *p
-		l.Fill, l.Opacity, l.Blend = nil, 1, ""
-		g.Children = append(g.Children, &l)
-	}
-	return []scene.Node{g}
 }

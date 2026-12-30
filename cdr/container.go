@@ -19,8 +19,9 @@ const (
 	minVersion = 1600 // CorelDRAW X6: first files with content/root.dat
 	newVersion = 2400 // CorelDRAW 2022/2023: oldest layout that was tested to be the same
 	maxVersion = 2799 // newest version this program was written for
-	// Streams above this size are read piece by piece instead of being kept in memory.
-	bigStream = 512 << 20
+	// Streams above this size, and all pictures, are read piece by piece instead of being kept in memory.
+	// That is slow when the records are not read in the order of the stream.
+	bigStream = 2 << 30
 	maxStream = 1 << 40
 )
 
@@ -58,7 +59,7 @@ func inflate(f *zip.File) ([]byte, error) {
 	var b bytes.Buffer
 	// the size in the header may be wrong in a damaged file: trust it only as far as the
 	// compressed data allows
-	b.Grow(int(min(f.UncompressedSize64, f.CompressedSize64*1032+64, 64<<20)) + bytes.MinRead)
+	b.Grow(int(min(f.UncompressedSize64, f.CompressedSize64*1032+64)) + bytes.MinRead)
 	_, err = io.Copy(&b, io.LimitReader(rc, int64(f.UncompressedSize64)+1))
 	return b.Bytes(), err
 }
@@ -135,6 +136,10 @@ type container struct {
 	streams []*stream
 	root    []byte
 	rootErr error
+	newer   bool  // saved by CorelDRAW 2025 or later
+	size    int64 // of root.dat and all streams
+	served  int64 // bytes given out so far
+	pages   int64
 }
 
 func (c *container) close() {
@@ -194,6 +199,9 @@ func readContainer(file *os.File) (*container, error) {
 		}
 		return nil, errNotCDR
 	}
+	if isBomb(rf.UncompressedSize64, rf.CompressedSize64, 64<<20) {
+		return nil, errBomb
+	}
 	c.root, c.rootErr = inflate(rf)
 	if len(c.root) < 12 {
 		return nil, fmt.Errorf("the drawing in this file cannot be read (%w)", errOr(c.rootErr, io.ErrUnexpectedEOF))
@@ -201,10 +209,8 @@ func readContainer(file *os.File) (*container, error) {
 	if string(c.root[:4]) != "RIFF" {
 		return nil, errors.New("the drawing in this file cannot be read (it may be protected with a password)")
 	}
-	var list []byte
-	if lf := c.files["content/datafilelist.dat"]; lf != nil {
-		list, _ = inflate(lf)
-	}
+	list := c.optional("content/dataFileList.dat")
+	unpacked, packed := rf.UncompressedSize64, rf.CompressedSize64
 	for _, line := range strings.Split(string(list), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -214,10 +220,16 @@ func readContainer(file *os.File) (*container, error) {
 		if s.f == nil {
 			s = nil // keep the numbering
 		} else {
+			unpacked += min(s.f.UncompressedSize64, maxStream)
+			packed += min(s.f.CompressedSize64, maxStream)
 			s.ranged = s.f.UncompressedSize64 > bigStream || strings.Contains(strings.ToLower(line), "bitmap")
 		}
 		c.streams = append(c.streams, s)
 	}
+	if isBomb(unpacked, packed, 768<<20) {
+		return nil, errBomb
+	}
+	c.size = int64(min(unpacked, maxStream))
 	return c, nil
 }
 
@@ -228,7 +240,7 @@ func errOld(what string) error {
 // optional reads a small extra file, nil when it is missing.
 func (c *container) optional(name string) []byte {
 	f := c.files[strings.ToLower(name)]
-	if f == nil || f.UncompressedSize64 > 256<<20 {
+	if f == nil || f.UncompressedSize64 > 64<<20 {
 		return nil
 	}
 	b, err := inflate(f)
@@ -298,18 +310,18 @@ func (c chunk) ref() (stream int, off, n int64, ok bool) {
 
 // data gives the contents of a record, following the redirect to its stream.
 func (c *container) data(k chunk) ([]byte, error) {
+	if c.newer && len(k.body) != 16 {
+		k = c.longRedirect(k)
+	}
 	if len(k.body) != 16 {
-		return k.body, nil
+		return k.body, c.serve(int64(len(k.body)))
 	}
 	si, off, n, ok := k.ref()
 	if !ok {
 		l := min(int(le32(k.body[4:])&0xffff), 8)
 		return k.body[8 : 8+l], nil
 	}
-	if si >= len(c.streams) || c.streams[si] == nil {
-		return nil, fmt.Errorf("data stream %d is missing", si)
-	}
-	return c.streams[si].read(off, n)
+	return c.read(si, off, n)
 }
 
 // sortByPosition orders records so that their streams are read once from start to end.

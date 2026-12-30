@@ -113,7 +113,7 @@ func fildRec(id int, typ uint16, body []byte, more ...[]byte) []byte {
 func outlRec(id int, typ uint16, width int, dash []uint16, color []byte) []byte {
 	d := put(typ, uint16(1), uint16(2), width, uint16(100), 0, make([]byte, 48),
 		uint16(2), make([]byte, 6), uint32(0x64000000), make([]byte, 14), uint16(len(dash)), dash,
-		make([]byte, 20-2*len(dash)), 0, 0, make([]byte, 6))
+		make([]byte, 20-2*len(dash)), 0, 0, make([]byte, 10))
 	b := append(put(id), block(3, put(45000000))...)
 	b = append(b, block(1, d)...)
 	return rec("outl", append(b, block(2, color)...))

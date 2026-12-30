@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"cdr2affinity/scene"
 )
 
 // Store is the program's own folder for converted PDFs. The index remembers which files the
@@ -83,14 +85,14 @@ func pdfBase(in string) string {
 }
 
 // Convert converts in into the folder and returns the full path of the PDF.
-func (s *Store) Convert(conv Converter, in string) (pdf string, warn []string, err error) {
+func (s *Store) Convert(conv Converter, in string) (pdf string, rep *scene.Report, err error) {
 	if in, err = filepath.Abs(in); err != nil {
 		return "", nil, err
 	}
 	if err = os.MkdirAll(s.Dir, 0o700); err != nil {
 		return "", nil, err
 	}
-	tmp, warn, err := convertTemp(conv, in, s.Dir)
+	tmp, rep, err := convertTemp(conv, in, s.Dir)
 	if err != nil {
 		return "", nil, err
 	}
@@ -142,7 +144,7 @@ func (s *Store) Convert(conv Converter, in string) (pdf string, warn []string, e
 		os.Remove(tmp)
 		return "", nil, err
 	}
-	return pdf, warn, nil
+	return pdf, rep, nil
 }
 
 // Clean deletes the program's own PDFs that are older than 30 days, or all of them.

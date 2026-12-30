@@ -24,8 +24,6 @@ type Text struct {
 	NoAccess, NotFound      string
 	DiskFull                string
 	Details, HideDetails    string
-	NotesHead               string
-	NotesAlso               string
 	More                    string // count
 	DontShow                string
 	BtnShowAll, BtnKeepPage string
@@ -40,6 +38,26 @@ type Text struct {
 	RepairedHead, RepairedText              string
 	InstallFailed, RemoveFailed             string
 	BadArgs                                 string
+
+	// The check report. "one|many" holds the forms for 1 and for other numbers.
+	CheckHead, OpenedN, OpenedToo        string // -; count; -
+	CutLines, NoCutLines, CutFill        string // -; -; name
+	CutSpelling                          string // name
+	HiddenCut, Hidden, Objects           string // name, "3 objects"; -; one|many
+	MissingFonts, NoFont, NotExact       string
+	SpotColours, FontCurves              string
+	Pages, SavedBy                       string
+	Outlines, Fills, FontsMissing, Notes string // one|many
+	Thousands, Decimal                   string
+
+	BtnFolder, ChooseFolder, FolderLooking    string
+	FolderNone, FolderNoneText                string // -; path
+	SubHead, SubText, BtnSubYes, BtnSubNo     string // SubText: count here, count in subfolders
+	BatchDone, BatchSome, BatchStopped        string
+	SumMade, SumDone, SumBackup               string // count
+	SumFailed, SumLeft                        string // count
+	BatchCheck, BtnOpenFolder, BtnOpenReport  string
+	MemoryFull, FileStopped, WrongInputFolder string
 }
 
 var texts = map[string]*Text{"en": &english, "el": &greek}
@@ -68,7 +86,7 @@ var english = Text{
 	BtnRepair:          "Install again\nRepair or update the installed program",
 	BtnDefault:         "Use for double-click\nChoose CDR to Affinity as the default for CDR files",
 	BtnRemove:          "Remove\nTake CDR to Affinity off this computer",
-	ShowNotes:          "Tell me when something could not be converted exactly",
+	ShowNotes:          "Show the check report after opening a file",
 	Choose:             "Choose CDR files",
 	FilterCDR:          "CorelDRAW files (*.cdr)",
 	FilterAll:          "All files",
@@ -87,8 +105,6 @@ var english = Text{
 	DiskFull:         "The disk is full.",
 	Details:          "Show details",
 	HideDetails:      "Hide details",
-	NotesHead:        "Opened, but some things may look different",
-	NotesAlso:        "Notes on the files that did open:",
 	More:             "... and %d more",
 	DontShow:         "Don't show this again",
 	BtnShowAll:       "Artwork outside the page: hidden\nClick to make the page large enough to show everything",
@@ -111,6 +127,54 @@ var english = Text{
 	InstallFailed: "CDR to Affinity could not be installed",
 	RemoveFailed:  "CDR to Affinity could not be removed completely",
 	BadArgs:       "The command was not understood",
+
+	CheckHead:    "Please check before you print or cut",
+	OpenedN:      "%d files opened",
+	OpenedToo:    "Opened:",
+	CutLines:     "Cut lines:",
+	NoCutLines:   "No cut lines found",
+	CutFill:      "%s is only used as a fill, not as a line",
+	CutSpelling:  "Check the spelling of \"%s\": cutters usually expect \"CutContour\"",
+	HiddenCut:    "%s is on a layer that is hidden or does not print: %s",
+	Hidden:       "on hidden or non-printing layers:",
+	Objects:      "object|objects",
+	MissingFonts: "Missing fonts, and what replaced them:",
+	NoFont:       "no other font found, the text is missing",
+	NotExact:     "Not converted exactly:",
+	SpotColours:  "Spot colours:",
+	FontCurves:   "Text turned into curves, in these fonts:",
+	Pages:        "Pages:",
+	SavedBy:      "Saved by:",
+	Outlines:     "outline|outlines",
+	Fills:        "fill|fills",
+	FontsMissing: "missing font|missing fonts",
+	Notes:        "note|notes",
+	Thousands:    ",",
+	Decimal:      ".",
+
+	BtnFolder:        "Convert a folder\nMake PDFs of all CDR files in a folder",
+	ChooseFolder:     "Choose the folder with your CDR files",
+	FolderLooking:    "Looking for CDR files",
+	FolderNone:       "There are no CDR files in this folder",
+	FolderNoneText:   "The program looked in this folder and its subfolders:\n%s",
+	SubHead:          "Convert the subfolders too?",
+	SubText:          "CDR files in this folder: %d\nCDR files in its subfolders: %d\n\nThe PDFs go to a new folder, \"PDF for Affinity\". Your CDR files are never changed.",
+	BtnSubYes:        "With subfolders",
+	BtnSubNo:         "Only this folder",
+	BatchDone:        "The folder was converted",
+	BatchSome:        "Some files could not be converted",
+	BatchStopped:     "Stopped before the end",
+	SumMade:          "Converted: %d",
+	SumDone:          "Already converted earlier: %d",
+	SumBackup:        "Backup copies made by CorelDRAW, left out: %d",
+	SumFailed:        "Not converted: %d",
+	SumLeft:          "Not reached: %d. Convert the folder again to go on from there.",
+	BatchCheck:       "Read the check report before you print or cut.",
+	BtnOpenFolder:    "Open the folder",
+	BtnOpenReport:    "Open the check report",
+	MemoryFull:       "The computer does not have enough free memory for this drawing.",
+	FileStopped:      "The drawing could not be read. It may be damaged.",
+	WrongInputFolder: "This folder could not be converted",
 }
 
 var greek = Text{
@@ -126,7 +190,7 @@ var greek = Text{
 	BtnRepair:          "Εγκατάσταση ξανά\nΕπιδιόρθωση ή ενημέρωση του προγράμματος",
 	BtnDefault:         "Χρήση με διπλό κλικ\nΕπιλογή του CDR to Affinity ως προεπιλογή για αρχεία CDR",
 	BtnRemove:          "Κατάργηση\nΑφαίρεση του CDR to Affinity από τον υπολογιστή",
-	ShowNotes:          "Να ενημερώνομαι όταν κάτι δεν μετατράπηκε με ακρίβεια",
+	ShowNotes:          "Εμφάνιση της αναφοράς ελέγχου μετά το άνοιγμα αρχείου",
 	Choose:             "Επιλογή αρχείων CDR",
 	FilterCDR:          "Αρχεία CorelDRAW (*.cdr)",
 	FilterAll:          "Όλα τα αρχεία",
@@ -145,9 +209,7 @@ var greek = Text{
 	DiskFull:         "Ο δίσκος είναι γεμάτος.",
 	Details:          "Εμφάνιση λεπτομερειών",
 	HideDetails:      "Απόκρυψη λεπτομερειών",
-	NotesHead:        "Το αρχείο άνοιξε, αλλά κάποια στοιχεία ίσως διαφέρουν",
-	NotesAlso:        "Σημειώσεις για τα αρχεία που άνοιξαν:",
-	More:             "... και άλλα %d",
+	More:             "... και %d ακόμη",
 	DontShow:         "Να μην εμφανιστεί ξανά",
 	BtnShowAll:       "Αντικείμενα εκτός σελίδας: κρυφά\nΚλικ για να μεγαλώνει η σελίδα ώστε να φαίνονται όλα",
 	BtnKeepPage:      "Αντικείμενα εκτός σελίδας: εμφανή\nΚλικ για να διατηρείται το μέγεθος σελίδας του CorelDRAW",
@@ -169,6 +231,54 @@ var greek = Text{
 	InstallFailed: "Δεν ήταν δυνατή η εγκατάσταση του CDR to Affinity",
 	RemoveFailed:  "Το CDR to Affinity δεν καταργήθηκε πλήρως",
 	BadArgs:       "Η εντολή δεν αναγνωρίστηκε",
+
+	CheckHead:    "Ελέγξτε πριν από την εκτύπωση ή την κοπή",
+	OpenedN:      "Άνοιξαν %d αρχεία",
+	OpenedToo:    "Άνοιξαν:",
+	CutLines:     "Γραμμές κοπής:",
+	NoCutLines:   "Δεν βρέθηκαν γραμμές κοπής",
+	CutFill:      "Το %s υπάρχει μόνο ως γέμισμα, όχι ως γραμμή",
+	CutSpelling:  "Ελέγξτε την ορθογραφία του «%s»: τα μηχανήματα κοπής συνήθως αναζητούν το «CutContour»",
+	HiddenCut:    "Το %s υπάρχει σε επίπεδο που είναι κρυφό ή δεν τυπώνεται: %s",
+	Hidden:       "σε κρυφά ή μη εκτυπώσιμα επίπεδα:",
+	Objects:      "αντικείμενο|αντικείμενα",
+	MissingFonts: "Γραμματοσειρές που λείπουν και τι τις αντικατέστησε:",
+	NoFont:       "δεν βρέθηκε άλλη γραμματοσειρά, το κείμενο λείπει",
+	NotExact:     "Δεν μετατράπηκαν με ακρίβεια:",
+	SpotColours:  "Χρώματα spot:",
+	FontCurves:   "Κείμενο που έγινε καμπύλες, σε αυτές τις γραμματοσειρές:",
+	Pages:        "Σελίδες:",
+	SavedBy:      "Αποθηκεύτηκε από:",
+	Outlines:     "περίγραμμα|περιγράμματα",
+	Fills:        "γέμισμα|γεμίσματα",
+	FontsMissing: "γραμματοσειρά λείπει|γραμματοσειρές λείπουν",
+	Notes:        "σημείωση|σημειώσεις",
+	Thousands:    ".",
+	Decimal:      ",",
+
+	BtnFolder:        "Μετατροπή φακέλου\nΔημιουργία PDF από όλα τα αρχεία CDR ενός φακέλου",
+	ChooseFolder:     "Επιλογή φακέλου με αρχεία CDR",
+	FolderLooking:    "Αναζήτηση αρχείων CDR",
+	FolderNone:       "Δεν υπάρχουν αρχεία CDR σε αυτόν τον φάκελο",
+	FolderNoneText:   "Έγινε αναζήτηση σε αυτόν τον φάκελο και στους υποφακέλους του:\n%s",
+	SubHead:          "Μετατροπή και των υποφακέλων;",
+	SubText:          "Αρχεία CDR σε αυτόν τον φάκελο: %d\nΑρχεία CDR στους υποφακέλους του: %d\n\nΤα PDF αποθηκεύονται σε νέο φάκελο, «PDF for Affinity». Τα αρχεία CDR δεν αλλάζουν ποτέ.",
+	BtnSubYes:        "Με υποφακέλους",
+	BtnSubNo:         "Μόνο αυτός ο φάκελος",
+	BatchDone:        "Ο φάκελος μετατράπηκε",
+	BatchSome:        "Ορισμένα αρχεία δεν μετατράπηκαν",
+	BatchStopped:     "Η μετατροπή σταμάτησε πριν το τέλος",
+	SumMade:          "Μετατράπηκαν: %d",
+	SumDone:          "Είχαν ήδη μετατραπεί: %d",
+	SumBackup:        "Αντίγραφα ασφαλείας του CorelDRAW που παραλείφθηκαν: %d",
+	SumFailed:        "Δεν μετατράπηκαν: %d",
+	SumLeft:          "Απομένουν: %d. Μετατρέψτε ξανά τον φάκελο για να συνεχίσετε από εκεί.",
+	BatchCheck:       "Διαβάστε την αναφορά ελέγχου πριν από την εκτύπωση ή την κοπή.",
+	BtnOpenFolder:    "Άνοιγμα φακέλου",
+	BtnOpenReport:    "Άνοιγμα αναφοράς ελέγχου",
+	MemoryFull:       "Ο υπολογιστής δεν έχει αρκετή ελεύθερη μνήμη για αυτό το σχέδιο.",
+	FileStopped:      "Δεν ήταν δυνατή η ανάγνωση του σχεδίου. Ίσως είναι κατεστραμμένο.",
+	WrongInputFolder: "Δεν ήταν δυνατή η μετατροπή αυτού του φακέλου",
 }
 
 // bullets makes a short list; the full list goes to the details.

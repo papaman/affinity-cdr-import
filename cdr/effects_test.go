@@ -5,63 +5,9 @@
 package cdr
 
 import (
-	"encoding/binary"
-	"math"
 	"math/rand"
 	"testing"
-
-	"cdr2affinity/scene"
 )
-
-func buildTransparency(kind, mode uint32, start, end float64, fill uint32) []byte {
-	b := make([]byte, 125)
-	binary.LittleEndian.PutUint32(b, 0x514)
-	binary.LittleEndian.PutUint32(b[4:], 117)
-	b[8] = 5
-	binary.LittleEndian.PutUint32(b[8+tpType:], kind)
-	binary.LittleEndian.PutUint64(b[8+tpStart:], math.Float64bits(start))
-	binary.LittleEndian.PutUint64(b[8+tpEnd:], math.Float64bits(end))
-	binary.LittleEndian.PutUint32(b[8+tpMode:], mode)
-	binary.LittleEndian.PutUint32(b[8+tpTarget:], 2)
-	binary.LittleEndian.PutUint32(b[8+tpFill:], fill)
-	return b
-}
-
-func TestTransparency(t *testing.T) {
-	got := decodeTransparency(buildTransparency(0, 9, 0, 0, 0), nil)
-	if got != (transparency{Opacity: 1, Blend: "Multiply"}) {
-		t.Errorf("multiply: %+v", got)
-	}
-	got = decodeTransparency(buildTransparency(0, 0, 40, 0, 0), nil)
-	if math.Abs(got.Opacity-.6) > 1e-9 || got.Blend != "" || got.Note == "" {
-		t.Errorf("uniform: %+v", got)
-	}
-	got = decodeTransparency(buildTransparency(0, 7, 0, 0, 0), nil)
-	if got.Blend != "" || got.Note == "" {
-		t.Errorf("add: %+v", got)
-	}
-	got = decodeTransparency(buildTransparency(1, 0, 0, 50, 0), nil)
-	if got.Opacity != .75 || got.Gradient != nil || got.Note == "" {
-		t.Errorf("gradient without fill: %+v", got)
-	}
-	grey := &scene.Fill{Kind: scene.Linear, Stops: []scene.Stop{
-		{Color: scene.Color{Kind: scene.CMYK, V: [4]float64{0, 0, 0, 1}}, Opacity: 1},
-		{Offset: 1, Color: scene.Color{Kind: scene.Gray, V: [4]float64{1}}, Opacity: 1}}}
-	got = decodeTransparency(buildTransparency(1, 0, 0, 0, 3), func(id uint32) *scene.Fill {
-		if id != 3 {
-			t.Errorf("fill %d", id)
-		}
-		return grey
-	})
-	if got.Gradient == nil || got.Gradient.Stops[0].Opacity != 0 || got.Gradient.Stops[1].Opacity != 1 || grey.Stops[0].Opacity != 1 {
-		t.Errorf("gradient: %+v", got)
-	}
-	lens := buildTransparency(0, 0, 0, 0, 0)
-	lens[8] = 1
-	if got = decodeTransparency(lens, nil); got.Opacity != 1 || got.Note == "" {
-		t.Errorf("lens: %+v", got)
-	}
-}
 
 func TestCollectEffects(t *testing.T) {
 	flag := []byte{1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0}
@@ -98,9 +44,10 @@ func TestObjectNotes(t *testing.T) {
 }
 
 func TestEffectsDamaged(t *testing.T) {
-	good := buildTransparency(1, 9, 10, 20, 1)
+	good := transparencyArg(1, 9, targetBoth, 10, 20, 1)
+	greys := map[uint32]*fillStyle{1: {typ: 2, grad: gradient{stops: []gradStop{{c: gray(0)}, {off: 1, c: gray(1)}}}}}
 	try := func(b []byte) {
-		o := decodeTransparency(b, func(uint32) *scene.Fill { return nil }).Opacity
+		o := decodeTransparency(b, nil, greys, nil).Opacity
 		if !(o >= 0 && o <= 1) {
 			t.Fatalf("opacity %v", o)
 		}

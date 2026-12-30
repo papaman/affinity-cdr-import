@@ -142,5 +142,5 @@ func fileError(t *Text, err error) string {
 	case errors.Is(err, syscall.Errno(112)), errors.Is(err, syscall.Errno(39)):
 		return t.DiskFull
 	}
-	return err.Error()
+	return noteIn(t, err.Error())
 }

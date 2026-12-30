@@ -11,16 +11,18 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+
+	"cdr2affinity/scene"
 )
 
 const (
 	AppName    = "CDR to Affinity"
 	ExeName    = AppName + ".exe"
-	AppVersion = "1.0.0"
+	AppVersion = "1.1.0"
 )
 
-// Converter reads the CDR file and writes a PDF. The warnings are plain sentences for the user.
-type Converter func(in string, out io.Writer) (warnings []string, err error)
+// Converter reads the CDR file and writes a PDF. The report is never nil when err is nil.
+type Converter func(in string, out io.Writer) (*scene.Report, error)
 
 // ErrNotCDR is returned by a Converter for a file of another kind; the user sees it translated.
 var ErrNotCDR = errors.New("this is not a CDR file")
@@ -35,7 +37,7 @@ func (e *DetailError) Error() string { return e.Err.Error() }
 func (e *DetailError) Unwrap() error { return e.Err }
 
 // safeConvert turns a crash on a damaged file into an ordinary error.
-func safeConvert(conv Converter, in string, out io.Writer) (warn []string, err error) {
+func safeConvert(conv Converter, in string, out io.Writer) (rep *scene.Report, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = &DetailError{fmt.Errorf("the file could not be understood (internal error: %v)", r), string(debug.Stack())}
@@ -46,7 +48,7 @@ func safeConvert(conv Converter, in string, out io.Writer) (warn []string, err e
 
 // ConvertTo converts in to exactly out. It writes a temporary file first, so a failed conversion
 // leaves an existing PDF as it was, and it refuses to write over the CDR file.
-func ConvertTo(conv Converter, in, out string) ([]string, error) {
+func ConvertTo(conv Converter, in, out string) (*scene.Report, error) {
 	if strings.EqualFold(filepath.Ext(out), ".cdr") {
 		return nil, fmt.Errorf("the output must be a PDF file, not %s", filepath.Base(out))
 	}
@@ -55,7 +57,7 @@ func ConvertTo(conv Converter, in, out string) ([]string, error) {
 	} else if b, err := os.Stat(out); err == nil && os.SameFile(a, b) {
 		return nil, fmt.Errorf("the output is the same file as the input")
 	}
-	tmp, warn, err := convertTemp(conv, in, filepath.Dir(out))
+	tmp, rep, err := convertTemp(conv, in, filepath.Dir(out))
 	if err != nil {
 		return nil, err
 	}
@@ -63,12 +65,12 @@ func ConvertTo(conv Converter, in, out string) ([]string, error) {
 		os.Remove(tmp)
 		return nil, err
 	}
-	return warn, nil
+	return rep, nil
 }
 
 const tempPrefix, tempSuffix = "~cdr", ".tmp"
 
-func convertTemp(conv Converter, in, dir string) (tmp string, warn []string, err error) {
+func convertTemp(conv Converter, in, dir string) (tmp string, rep *scene.Report, err error) {
 	if st, err := os.Stat(in); err != nil {
 		return "", nil, err
 	} else if st.IsDir() {
@@ -78,7 +80,7 @@ func convertTemp(conv Converter, in, dir string) (tmp string, warn []string, err
 	if err != nil {
 		return "", nil, err
 	}
-	warn, err = safeConvert(conv, in, f)
+	rep, err = safeConvert(conv, in, f)
 	if err == nil {
 		var st os.FileInfo
 		if st, err = f.Stat(); err == nil && st.Size() == 0 {
@@ -92,7 +94,7 @@ func convertTemp(conv Converter, in, dir string) (tmp string, warn []string, err
 		os.Remove(f.Name())
 		return "", nil, err
 	}
-	return f.Name(), warn, nil
+	return f.Name(), rep, nil
 }
 
 // uniq removes repeated and empty lines and keeps the order.
@@ -108,19 +110,17 @@ func uniq(in []string) (out []string) {
 }
 
 // cmdConvert is "--convert in out" on every system.
-func cmdConvert(conv Converter, a Args, stderr io.Writer) int {
-	warn, err := ConvertTo(conv, a.Files[0], a.Files[1])
+func cmdConvert(conv Converter, t *Text, a Args, stderr io.Writer) int {
+	rep, err := ConvertTo(conv, a.Files[0], a.Files[1])
 	if err != nil {
-		fmt.Fprintln(stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", noteIn(t, err.Error()))
 		if d, ok := err.(*DetailError); ok {
 			fmt.Fprintln(stderr, d.Detail)
 		}
 		return 1
 	}
 	if !a.Quiet {
-		for _, w := range uniq(warn) {
-			fmt.Fprintln(stderr, "warning:", w)
-		}
+		fmt.Fprintln(stderr, fullReport(t, fileReport{Report: rep}))
 	}
 	return 0
 }

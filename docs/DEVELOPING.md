@@ -26,19 +26,24 @@ go test ./...
 
 One test needs private drawings that are not in this repository. It is skipped unless `CDR_SAMPLES` names a folder with them.
 
-On Linux and macOS, `go run ./cmd/cdr2affinity --convert in.cdr out.pdf` converts a file, which is handy while developing.
+`PDF_GRID=/tmp/grid.pdf go test ./pdf -run TestGridFile -v` writes a page with all cases of clipping and transparency, tells what each must look like, and writes `grid-alt.pdf` with the other choice for `ClipForm` and `UnitForm`. Open both in Affinity to compare.
+
+On Linux and macOS, `go run ./cmd/cdr2affinity --convert in.cdr out.pdf` converts a file, which is handy while developing. `--batch folder` converts a folder there too.
+
+A folder is converted in a second copy of the program (`shell/worker.go`), one file after another. When a drawing makes Go run out of memory, only that file is lost.
 
 ## Packages
 
 | Folder | What it does |
 |---|---|
 | `cdr` | Reads the CDR file: container, shapes, colours, text, pictures, effects |
-| `scene` | The drawing in memory, between reader and writer; also enlarges the page to show all artwork |
+| `scene` | The drawing in memory, between reader and writer; also enlarges the page to show all artwork and counts spot colours for the report |
 | `pdf` | Writes the PDF |
 | `fonts` | Finds installed fonts and prepares them for the PDF |
 | `shell` | Windows part: windows, installing, opening in Affinity, the folder with PDFs |
 | `cmd/cdr2affinity` | The program |
 | `cmd/mkres` | Makes the icon, version and manifest file |
+| `internal/cdrtest` | For tests: writes made-up CDR files of every version, reads the PDFs |
 
 ## How CDR things become Affinity things
 
@@ -46,7 +51,9 @@ On Linux and macOS, `go run ./cmd/cdr2affinity --convert in.cdr out.pdf` convert
 |---|---|---|
 | Layer | Optional content group | Layer |
 | Group | Form XObject | Group |
-| PowerClip | Clipping path around a group | Clipped group |
+| PowerClip | Clipping path directly around a Form XObject | Clipped group |
+| Opacity, merge mode | `ca`, `CA`, `BM` on the object; on a Form around it when its parts overlap | Opacity and blend mode |
+| Gradient transparency | Soft mask with a gray gradient | Not checked yet |
 | Named spot colour | Separation colour space | Global spot colour |
 | Text | Embedded font with Unicode map | Live text |
 

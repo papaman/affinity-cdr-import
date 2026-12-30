@@ -410,7 +410,7 @@ func readPolygon(geom, tr []byte) (*path, bool) {
 	if t.bad {
 		return side, tr == nil
 	}
-	if angles <= 0 || angles > 5000 || next < 0 || next > angles {
+	if angles <= 0 || angles > 5000 || angles*len(side.segs) > 2_000_000 || next < 0 || next > angles {
 		return side, false
 	}
 	return repeatSide(side.segs, angles, next, scene.Matrix{A: rx, D: ry, E: cx, F: cy}), true
