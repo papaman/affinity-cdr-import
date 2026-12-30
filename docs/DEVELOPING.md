@@ -13,6 +13,8 @@ On Windows, in PowerShell:
 go build -trimpath -ldflags "-H windowsgui -s -w" -o "CDR to Affinity.exe" ./cmd/cdr2affinity
 ```
 
+The ready program for users is `download/CDR to Affinity.exe`. Build it again after each change to the code.
+
 `go generate ./cmd/cdr2affinity` makes the icon, version and manifest file again.
 
 ## Tests

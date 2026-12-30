@@ -15,7 +15,7 @@ The program reads the CDR file itself, writes a PDF that Affinity imports cleanl
 
 ## Quick start
 
-1. Download `CDR to Affinity.exe` from the **Releases** page.
+1. [Download CDR to Affinity.exe](https://github.com/papaman/affinity-cdr-import/raw/main/download/CDR%20to%20Affinity.exe) (4.5 MB).
 2. Run it. It is not signed, so Windows may warn you: choose **More info**, then **Run anyway**.
 3. Click **Install**, then **Open Windows Settings**.
 4. Click `.cdr`, choose **CDR to Affinity**, then **Set default**.

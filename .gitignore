@@ -2,3 +2,4 @@
 *.cdr
 *.pdf
 *.dmp
+!download/*.exe
